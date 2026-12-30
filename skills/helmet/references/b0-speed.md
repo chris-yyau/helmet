@@ -20,7 +20,7 @@ High queue → runner contention (macOS limit, too many parallel jobs). Slow ins
 | `needs:` only where data or ordering is required | For each `needs: X`, the job reads `needs.X.outputs`/`needs.X.result`, downloads X's artifact, or is a deliberate gate (release after tests, scanner after `changes`) | Delete the edge so the jobs run in parallel |
 | Longest suite split across runners | The longest test step is under ~2× the next longest one. The table shows three steps per job, so open the run when a job's test step is not in it | `strategy.matrix` shard (`--shard i/n` for jest/vitest/playwright, `pytest-split`, `go test` by package). See **Sharding a required check** |
 | macOS only where macOS is needed | `grep -rn --include='*.yml' --include='*.yaml' 'macos' .github/workflows` → each hit builds/tests Apple targets | Format, lint, typecheck and dependency audit move to `ubuntu-latest`. Free accounts get 5 concurrent macOS jobs shared by every workflow (10× minute cost) |
-| Each commit runs once | In a workflow that also has `pull_request`, `push:` lists only long-lived branches (the default one, and release or maintenance branches that need their own runs); `on: [push, pull_request]` runs everything twice per PR commit | Limit `push` to those branches, after checking that testing the merge with the base is enough (`pull_request` tests that, `push` tests the branch itself), that no deploy or release reads the feature-branch or tag runs, and that `pull_request` (its branches, paths and types) still runs everything that loses its push run |
+| A PR commit does not run the same workflow twice | In a workflow that also has `pull_request`, `push:` lists only long-lived branches. `on: [push, pull_request]` runs twice for a commit on a PR from the same repo | Limit `push` to those branches. First check that `pull_request` (its branches, paths and types) covers every push run you remove, that a test of the merge with the base is enough (`push` tests the branch itself), and that no deploy, release, tag or branch without a PR needs those runs. A PR with merge conflicts gets no `pull_request` run until they are solved |
 | No duplicated work | The same lint/test/scan does not run in two jobs or workflows; a job only restores caches and toolchains it uses (a frontend-only job doesn't pull the Rust cache) | Keep one owner per check |
 | Warm rebuild is near zero | Build twice locally; the second build should be close to instant | Dockerfile: `COPY` the lockfile and install dependencies *before* `COPY . .`; make/build targets must point at files that exist (a missing target rebuilds every time) |
 
@@ -62,8 +62,8 @@ With a path filter job (`filter`, output `code`; also in `advisory`), the shards
 - `test`: `needs: [filter, test-shard]`, pass `FILTER` (`needs.filter.result`) and `CODE` (`needs.filter.outputs.code`) too, and run `case "$FILTER/$CODE/$SHARDS" in success/true/success|success/false/skipped) ;; *) exit 1 ;; esac`
 
 - **Use the whole runner first.** Playwright and some others default to one worker on a 2-core runner. Measure two workers on two threads before adding shards: a worker is free, a shard repeats setup.
-- **Pick the count from measured time.** The slowest piece that the runner cannot split is the floor (a test file; with Playwright's `fullyParallel`, one test or serial group). Add a shard only while the measured time still falls by more than the extra setup is worth.
-- **Runners assign shards before runtime skips.** A spec that skips itself on two of three browsers puts all its real work in one shard. Run such specs in their own invocation, with the browser on the command line (`--project=chromium`), and keep every browser for the other specs. Take a test away from a browser only when its code skips it there by browser name, and compare `--list` before and after.
+- **Pick the count from measured time.** A runner cannot split some pieces (a test file; with Playwright's `fullyParallel`, one test or serial group). Every shard needs at least one, because some runners fail on an empty shard, and the slowest one is the floor. Add a shard only while the measured time still falls by more than the extra setup is worth.
+- **Shards are assigned before runtime skips.** A spec that skips itself on most browsers looks like work but is not, so one shard can end up with all of it. Look at the times per shard.
 - **Path-filter in a job before the matrix**, not inside each shard, or a docs-only PR boots every shard to do nothing.
 - **Re-measure when the suite grows.** Shards sized for today's suite are slow again after it doubles.
 - **Private repos pay per shard.** Each one repeats setup and rounds up to a minute. Read the next section before adding shards there.
@@ -80,8 +80,8 @@ gh api "/organizations/$ORG/settings/billing/usage?year=$(date -u +%Y)&month=$(d
 
 Cut in this order; the first two cost nothing:
 
-1. **Runs that repeat.** An unfiltered `push` runs every PR commit twice: limit it as the "Each commit runs once" row says.
+1. **Runs that repeat.** See the "same workflow twice" row above.
 2. **Jobs that boot to do nothing.** Filter in one job, before the matrix.
 3. **Setup repeated per shard.** `shards × setup` is the price of the speed. Compare it with what 1 and 2 save.
 
-**2. After.** Merge the changes, let at least ~5 runs of each workflow complete, then re-run the script with `SINCE` set to the merge time so pre-change runs don't dilute the averages. Present a before/after table per workflow/job (queue, total, slowest steps) and go on with whatever is still slowest.
+**2. After.** Merge the changes, let at least ~5 runs of each workflow complete, then re-run the script with `SINCE` set to the merge time so pre-change runs don't dilute the averages. Present a before/after table per workflow/job (queue, total, slowest steps) and go on with whatever is still slowest. For a sharded check, take the time from the start of the run to the end of the aggregator in a few runs: averages per shard hide the slowest one.
