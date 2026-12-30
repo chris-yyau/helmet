@@ -83,15 +83,18 @@ The sections in this table are in `references/`. Read a file when you reach its 
 
 Do not retype these six workflows. `scripts/workflow-template.sh`, in this skill's folder, prints helmet's own live file with the few changes that another repo needs: `security.yml`, `pinact.yml`, `scorecard.yml`, `scheduled-cve-scan.yml`, `dependabot-auto-merge.yml` and `bypass-audit.yml`. In Shipping mode, never add `dependabot-auto-merge.yml`; `bypass-audit.yml` is optional there (see "Shipping Mode").
 
-Run this at the root of the target repo. Set `T` and `R`, and list only the files that you need:
+Run this in the target repo. Set `T`, and list only the files that you need. The branch and the visibility come from the `origin` remote:
 
 ```bash
 bash <<'EOF'
-set -eu
-T="<this skill's folder>/scripts/workflow-template.sh"
-R="<owner>/<repo>"
-BRANCH=$(gh api "repos/$R" --jq .default_branch)
-VISIBILITY=$(gh api "repos/$R" --jq .visibility)
+set -euo pipefail
+T="<absolute path of this skill's folder>/scripts/workflow-template.sh"
+cd "$(git rev-parse --show-toplevel)"
+ORIGIN=$(git remote get-url origin | sed 's#^\(https*://\)[^/@]*@#\1#')  # without a token
+BRANCH=$(gh repo view "$ORIGIN" --json defaultBranchRef -q .defaultBranchRef.name)
+VISIBILITY=$(gh repo view "$ORIGIN" --json visibility -q '.visibility | ascii_downcase')
+echo "branch $BRANCH, $VISIBILITY"
+tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
 # Standard mode: also dependabot-auto-merge.yml and bypass-audit.yml.
 for f in security.yml pinact.yml scorecard.yml scheduled-cve-scan.yml; do
   out=".github/workflows/$f"
@@ -100,8 +103,8 @@ for f in security.yml pinact.yml scorecard.yml scheduled-cve-scan.yml; do
   mkdir -p .github/workflows
   if [ ! -e "$out" ]; then
     # ln refuses an existing file, and a stopped run leaves no partial workflow.
-    tmp=$(mktemp "$out.XXXXXX"); printf '%s\n' "$text" > "$tmp"; chmod 644 "$tmp"
-    ln "$tmp" "$out"; rm "$tmp"
+    rm "$tmp"; tmp=$(mktemp "$out.XXXXXX"); printf '%s\n' "$text" > "$tmp"; chmod 644 "$tmp"
+    ln "$tmp" "$out"
     echo "installed $f"; continue
   fi
   rc=0; printf '%s\n' "$text" | diff "$out" - || rc=$?  # never overwrites a file

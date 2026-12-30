@@ -27,8 +27,8 @@ swap() {
 }
 
 render() {
-  local file="$1" branch="$2" visibility="$3" text
-  [[ -n "$branch" ]] || die "the branch name is empty"
+  local file="$1" branch="$2" visibility="$3" text filter
+  [[ -n "$branch" ]] || die "the branch name is empty (does the repo have a commit yet?)"
   case "$visibility" in public|private|internal) ;; *) die "visibility must be public, private or internal" ;; esac
   case "$file" in
     security.yml|pinact.yml|scorecard.yml|scheduled-cve-scan.yml|dependabot-auto-merge.yml|bypass-audit.yml) ;;
@@ -50,11 +50,13 @@ render() {
   if [[ "$branch" != main ]]; then
     case "$file" in
       security.yml|pinact.yml|bypass-audit.yml)
-        # These have another meaning in a branch filter, or in the shell and jq text of bypass-audit.yml.
-        case "$branch" in *[]\[*?+!%\'\"\$\`\\]*)
+        # These would end a string in the YAML, shell or jq text.
+        case "$branch" in *[][*?%\'\"\$\`\\]*)
           die "branch '$branch' needs escaping: print $file for main, then replace each main that names the branch by hand" ;;
         esac
-        swap 'branches: [main]' "branches: [\"$branch\"]" ;;
+        # + and ! are pattern characters in a branch filter. YAML turns \\ into one backslash.
+        filter=$(sed 's/[+!]/\\\\&/g' <<< "$branch") || die "cannot escape the branch name"
+        swap 'branches: [main]' "branches: [\"$filter\"]" ;;
     esac
     if [[ "$file" == bypass-audit.yml ]]; then
       swap '.base.ref == "main"' ".base.ref == \"$branch\""
@@ -90,18 +92,19 @@ self_test() {
   got=$(grep -vE '^[[:space:]]*#' <<< "$got" | grep -wn main || true)
   [[ -z "$got" ]] || bad "bypass-audit.yml still names main: $got"
 
-  local tmp; tmp=$(mktemp -d)
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
   # Errors print nothing on stdout.
   refuse() { local out rc=0; out=$(render "$@" 2>/dev/null) || rc=$?; [[ "$rc" == 2 && -z "$out" ]] || bad "accepted: $*"; }
   refuse release.yml main public
   refuse ../workflows/pinact.yml main public
   # shellcheck disable=SC2016  # literal characters
-  for got in 'a+b' 'a!b' 'a]b' "a'b" 'a"b' 'a$b' 'a`b' 'a%b' 'a\b'; do refuse pinact.yml "$got" public; done
+  for got in 'a/*' 'a?' 'a[b' 'a]b' "a'b" 'a"b' 'a$b' 'a`b' 'a%b' 'a\b'; do refuse pinact.yml "$got" public; done
   [[ "$(render pinact.yml '開發@2' public)" == *'branches: ["開發@2"]'* ]] || bad "a plain branch name was refused"
+  [[ "$(render pinact.yml 'v2+x!' public)" == *'branches: ["v2\\+x\\!"]'* ]] || bad "pattern characters are not escaped"
   live security.yml | sed $'s/$/\r/' > "$tmp/security.yml"
   [[ "$(SRC="$tmp" render security.yml main public)" == "$(render security.yml main public)" ]] || bad "CRLF source"
-  render scorecard.yml 'release+x' private > /dev/null || bad "scorecard.yml does not use the branch, but was refused"
+  render scorecard.yml 'a]b' private > /dev/null || bad "scorecard.yml does not use the branch, but was refused"
   refuse pinact.yml '' public
   refuse pinact.yml main PUBLIC
 
@@ -113,7 +116,6 @@ self_test() {
   SRC="$tmp" refuse scorecard.yml main public  # missing
   printf '\r\n' > "$tmp/scorecard.yml"
   SRC="$tmp" refuse scorecard.yml main public  # empty
-  rm -rf "$tmp"
 
   if [[ "$fail" == 0 ]]; then echo "self-test: PASS"; else echo "self-test: FAIL"; return 1; fi
 }
