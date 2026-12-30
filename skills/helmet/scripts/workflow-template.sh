@@ -5,6 +5,10 @@
 # Two lines are only right for helmet itself, so they are changed; a change that no longer finds
 # its line is an error. It prints and does nothing else.
 #
+# TRUST: the workflows come from the same commit as this script, and whoever can edit one can edit
+# the other. CI runs --self-test, which proves that the committed files give exactly the expected
+# output. The checks at run time are for a damaged or partial copy, not for an edited workflow.
+#
 # USAGE:  workflow-template.sh FILE
 #         workflow-template.sh --self-test
 # FILE:   security.yml pinact.yml scorecard.yml scheduled-cve-scan.yml
@@ -33,7 +37,9 @@ render() {
     *) die "no template named '$file'" ;;
   esac
   text=$(cat "$SRC/$file") || die "cannot read $SRC/$file"
-  text=${text//$'\r'/}  # the checkout may have CRLF line ends
+  LC_ALL=C tr -d '\000' < "$SRC/$file" | cmp -s - "$SRC/$file" || die "$SRC/$file has a NUL byte"
+  text=${text//$'\r\n'/$'\n'}; text=${text%$'\r'}  # the checkout may have CRLF line ends
+  [[ "$text" != *$'\r'* ]] || die "$SRC/$file has a stray carriage return"
   [[ "$text" == *$'\non:\n'*$'\njobs:\n'*$'\n# end of template (workflow-template.sh looks for this line)' ]] || die "$SRC/$file is not complete"
   case "$file" in
     security.yml)
@@ -77,6 +83,8 @@ self_test() {
   live scorecard.yml | sed 's/publish_results: true$/& # x/' > "$tmp/scorecard.yml"; SRC="$tmp" refuse scorecard.yml "a longer line"
   live scorecard.yml | sed '/publish_results/{p;}' > "$tmp/scorecard.yml"; SRC="$tmp" refuse scorecard.yml "a line that is there twice"
   live scorecard.yml | sed '/publish_results/{p;s/^/  /;}' > "$tmp/scorecard.yml"; SRC="$tmp" refuse scorecard.yml "the same text with another indent"
+  { live scorecard.yml; printf '\0'; live scorecard.yml; } > "$tmp/scorecard.yml"; SRC="$tmp" refuse scorecard.yml "a NUL byte"
+  live scorecard.yml | sed $'s/^on:$/# x\ron:/' > "$tmp/scorecard.yml"; SRC="$tmp" refuse scorecard.yml "a stray carriage return"
   live security.yml | sed $'s/$/\r/' > "$tmp/security.yml"
   [[ "$(SRC="$tmp" render security.yml)" == "$(render security.yml)" ]] || bad "CRLF source"
 
