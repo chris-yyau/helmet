@@ -5,7 +5,8 @@ Speed work never drops a required check or weakens a gate. Find where the time g
 **1. Baseline.** For every job of the last 50 runs, list the average run and queue time, and the three slowest steps of its slowest run:
 
 ```bash
-"$SKILL/scripts/ci-timing.sh"               # run from the target repo; SKILL = this skill's base directory
+SKILL="/path/to/skills/helmet"              # set this first: the base directory of this skill (the folder with SKILL.md)
+"$SKILL/scripts/ci-timing.sh"               # run from the target repo
 SINCE="2026-01-31T12:00:00Z" "$SKILL/scripts/ci-timing.sh"   # the "after" pass: use the merge time
 ```
 
