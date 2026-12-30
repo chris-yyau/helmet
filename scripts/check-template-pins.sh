@@ -268,21 +268,25 @@ content_hash_check() {
 # collect_skill SKILL_DIR OUT — concatenate SKILL.md and every file in references/ into OUT, so
 # that no pin is missed. Fail-closed: an entry that is not a readable, nonempty, regular *.md
 # file is an error, and so is a references/ without any. SCOPE: the folder is the list of files;
-# whether the text of SKILL.md points at each one is not checked here. Callers use it in a
-# condition, which turns `set -e` off, so every step returns its own failure.
+# a file that was deleted, or that the text of SKILL.md does not point at, is for review to catch,
+# like deleted text. Callers use it in a condition, which turns `set -e` off, so every step
+# returns its own failure.
 collect_skill() {
-  local dir="$1" out="$2" f files GLOBIGNORE=""  # an inherited GLOBIGNORE would skip files
+  local dir="$1" out="$2" f files n=0 GLOBIGNORE=""  # an inherited GLOBIGNORE would skip files
   [[ ! -L "$dir/references" ]] || { echo "ERROR: $dir/references is a symlink (fail-closed)" >&2; return 2; }
   shopt -s dotglob  # a hidden file must not hide a pin
   files=("$dir/SKILL.md" "$dir"/references/*)
   shopt -u dotglob
   : > "$out" || return 2
   for f in "${files[@]}"; do
+    if [[ "$f" == */.DS_Store && -f "$f" && ! -L "$f" ]]; then continue; fi  # macOS Finder writes it; git ignores it
     # The newline keeps a file without a final one from swallowing the next file's first line.
     if ! { [[ "$f" == *.md && -f "$f" && ! -L "$f" && -s "$f" ]] && cat "$f" && echo; } >> "$out"; then
       echo "ERROR: $f is not a readable, nonempty, regular .md file (fail-closed)" >&2; return 2
     fi
+    n=$((n + 1))
   done
+  (( n > 1 )) || { echo "ERROR: $dir/references has no .md file (fail-closed)" >&2; return 2; }
 }
 
 # --- self-test: crafted fixtures prove drift is caught and parity passes -------------
@@ -448,23 +452,27 @@ EOF
   sk="$tdir/sk"; refs="$sk/references"; mkdir -p "$refs"
   expect_skill() { local got=0; collect_skill "$sk" "$tdir/all" 2>/dev/null || got=$?; if [[ "$got" -ne "$1" ]]; then echo "FAIL: $2 (exit $got, expected $1)"; fail=1; fi; }
   echo x > "$sk/SKILL.md";                             expect_skill 2 "references/ is empty"
-  # No newline at the end of either file; the second name has a space.
+  # No newline at the end of either file; one is hidden, and its name has a space.
   printf '%s' "$(sed -n 1p "$tdir/skill.md")" > "$refs/a.md"
-  printf '%s' "$(sed -n 2p "$tdir/skill.md")" > "$refs/b c.md"
-  expect_skill 0 "two references"
-  GLOBIGNORE="$refs/a.md" expect_skill 0 "inherited GLOBIGNORE"
-  extract "$tdir/all" > "$tdir/pins"
+  printf '%s' "$(sed -n 2p "$tdir/skill.md")" > "$refs/.b c.md"; echo x > "$refs/.DS_Store"
+  expect_skill 0 "two references"; cp "$tdir/all" "$tdir/both"
+  GLOBIGNORE="$refs/a.md";                             expect_skill 0 "inherited GLOBIGNORE"; unset GLOBIGNORE
+  if ! cmp -s "$tdir/both" "$tdir/all"; then echo "FAIL: an inherited GLOBIGNORE changed the result"; fail=1; fi
+  extract "$tdir/both" > "$tdir/pins"
   if [[ "$(cut -d'|' -f1 "$tdir/pins" | xargs)" != "actions/checkout step-security/harden-runner" ]]; then echo "FAIL: a reference pin was not collected"; fail=1; fi
+  rm "$refs/.DS_Store"; mkdir "$refs/.DS_Store";       expect_skill 2 "directory named .DS_Store"; rmdir "$refs/.DS_Store"
+  ln -s a.md "$refs/.DS_Store";                        expect_skill 2 "symlink named .DS_Store"; rm "$refs/.DS_Store"
   : > "$refs/x.md";                                    expect_skill 2 "empty reference";       rm "$refs/x.md"
   echo x > "$refs/x.txt";                              expect_skill 2 "file that is not .md";  rm "$refs/x.txt"
-  : > "$refs/.x.md";                                   expect_skill 2 "hidden file";           rm "$refs/.x.md"
+  mkdir -p "$tdir/none/references"; echo x > "$tdir/none/SKILL.md"; echo x > "$tdir/none/references/.DS_Store"
+  if collect_skill "$tdir/none" "$tdir/none.out" 2>/dev/null; then echo "FAIL: references/ with only .DS_Store accepted"; fail=1; fi
   mkdir "$refs/x.md";                                  expect_skill 2 "directory";             rmdir "$refs/x.md"
-  ln -s "$tdir/skill.md" "$refs/x.md";                 expect_skill 2 "reference is a symlink"; rm "$refs/x.md"
+  ln -s a.md "$refs/x.md";                             expect_skill 2 "reference is a symlink"; rm "$refs/x.md"
   mv "$sk/SKILL.md" "$tdir/s.md";                      expect_skill 2 "no SKILL.md"
-  ln -s "$tdir/s.md" "$sk/SKILL.md";                   expect_skill 2 "SKILL.md is a symlink"
+  ln -s ../s.md "$sk/SKILL.md";                        expect_skill 2 "SKILL.md is a symlink"
   rm "$sk/SKILL.md"; mv "$tdir/s.md" "$sk/SKILL.md";   expect_skill 0 "two references again"
   mv "$refs" "$tdir/refs";                             expect_skill 2 "no references/"
-  ln -s "$tdir/refs" "$refs";                          expect_skill 2 "references/ is a symlink"
+  ln -s ../refs "$refs";                               expect_skill 2 "references/ is a symlink"
 
   rm -f "$lf" "$sf"
   if [[ "$fail" -eq 0 ]]; then echo "self-test: PASS"; exit 0; else echo "self-test: FAIL"; exit 1; fi
