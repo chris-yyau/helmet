@@ -92,6 +92,7 @@ T="<absolute path of this skill's folder>/scripts/workflow-template.sh"
 root=$(git rev-parse --show-toplevel); cd "$root"
 ORIGIN=$(git remote get-url origin | sed 's#^\(https*://\)[^/@]*@#\1#')  # without a token; gh also takes git@host:owner/repo
 BRANCH=$(gh repo view "$ORIGIN" --json defaultBranchRef -q .defaultBranchRef.name)
+if [ -z "$BRANCH" ]; then BRANCH=$(git symbolic-ref HEAD); BRANCH=${BRANCH#refs/heads/}; fi  # empty remote
 VISIBILITY=$(gh repo view "$ORIGIN" --json visibility -q '.visibility | ascii_downcase')
 echo "branch $BRANCH, $VISIBILITY"
 tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT

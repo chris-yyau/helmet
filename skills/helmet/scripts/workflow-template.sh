@@ -36,9 +36,7 @@ render() {
   esac
   text=$(cat "$SRC/$file") || die "cannot read $SRC/$file"
   text=${text//$'\r'/}  # the checkout may have CRLF line ends
-  # Catches an empty or wrong file. It does not prove that the plugin was installed whole:
-  # like every script in a plugin, this one trusts the installer to copy complete files.
-  [[ "$text" == *$'\njobs:\n'* ]] || die "$SRC/$file is not a workflow"
+  [[ "$text" == *$'\njobs:\n'*$'\n# end of template (workflow-template.sh looks for this line)' ]] || die "$SRC/$file is not complete"
 
   case "$file" in
     security.yml)
@@ -52,15 +50,15 @@ render() {
   if [[ "$branch" != main ]]; then
     case "$file" in
       security.yml|pinact.yml|bypass-audit.yml)
-        # These would end a string in the YAML, shell or jq text.
-        case "$branch" in *[][*?%\'\"\$\`\\]*)
-          die "branch '$branch' is not supported: it needs a different escape in each part of $file" ;;
-        esac
-        # + and ! are pattern characters in a branch filter. YAML turns \\ into one backslash.
-        filter=$(sed 's/[+!]/\\\\&/g' <<< "$branch") || die "cannot escape the branch name"
+        # Git allows none of these in a branch name.
+        case "$branch" in *[*?[\\]*) die "'$branch' is not a branch name" ;; esac
+        # + and ! are pattern characters in a branch filter. YAML turns \\ into \, and \" into ".
+        filter=$(sed -e 's/[+!]/\\\\&/g' -e 's/"/\\"/g' <<< "$branch") || die "cannot escape the branch name"
         swap 'branches: [main]' "branches: [\"$filter\"]" ;;
     esac
     if [[ "$file" == bypass-audit.yml ]]; then
+      # The name goes into shell, jq and printf strings here.
+      case "$branch" in *[%\'\"\$\`]*) die "branch '$branch' is not supported in $file" ;; esac
       swap '.base.ref == "main"' ".base.ref == \"$branch\""
       swap 'merged into main via' "merged into $branch via"
       swap 'direct push to main by' "direct push to $branch by"
@@ -101,12 +99,15 @@ self_test() {
   refuse release.yml main public
   refuse ../workflows/pinact.yml main public
   # shellcheck disable=SC2016  # literal characters
-  for got in 'a/*' 'a?' 'a[b' 'a]b' "a'b" 'a"b' 'a$b' 'a`b' 'a%b' 'a\b'; do refuse pinact.yml "$got" public; done
+  for got in 'a/*' 'a?' 'a[b' 'a\b'; do refuse pinact.yml "$got" public; done
+  # shellcheck disable=SC2016
+  for got in "a'b" 'a"b' 'a$b' 'a`b' 'a%b'; do refuse bypass-audit.yml "$got" public; done
   [[ "$(render pinact.yml '開發@2' public)" == *'branches: ["開發@2"]'* ]] || bad "a plain branch name was refused"
-  [[ "$(render pinact.yml 'v2+x!' public)" == *'branches: ["v2\\+x\\!"]'* ]] || bad "pattern characters are not escaped"
+  [[ "$(render pinact.yml "v2+x!%]'\"" public)" == *'branches: ["v2\\+x\\!%]'"'"'\""]'* ]] || bad "special characters are not escaped"
   live security.yml | sed $'s/$/\r/' > "$tmp/security.yml"
   [[ "$(SRC="$tmp" render security.yml main public)" == "$(render security.yml main public)" ]] || bad "CRLF source"
-  render scorecard.yml 'a]b' private > /dev/null || bad "scorecard.yml does not use the branch, but was refused"
+  refuse scorecard.yml '' private
+  render scorecard.yml "a'b" private > /dev/null || bad "scorecard.yml does not use the branch, but was refused"
   refuse pinact.yml '' public
   refuse pinact.yml main PUBLIC
 
@@ -116,8 +117,10 @@ self_test() {
   SRC="$tmp" refuse security.yml main public
   SRC="$tmp" refuse pinact.yml trunk public
   SRC="$tmp" refuse scorecard.yml main public  # missing
-  echo 'name: OpenSSF Scorecard' > "$tmp/scorecard.yml"
-  SRC="$tmp" refuse scorecard.yml main public  # not a workflow
+  live scorecard.yml | sed '$d' > "$tmp/scorecard.yml"
+  SRC="$tmp" refuse scorecard.yml main public  # cut short
+  live scorecard.yml | sed '/^jobs:$/d' > "$tmp/scorecard.yml"
+  SRC="$tmp" refuse scorecard.yml main public  # no jobs
 
   if [[ "$fail" == 0 ]]; then echo "self-test: PASS"; else echo "self-test: FAIL"; return 1; fi
 }
