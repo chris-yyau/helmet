@@ -36,7 +36,7 @@ render() {
   esac
   text=$(cat "$SRC/$file") || die "cannot read $SRC/$file"
   text=${text//$'\r'/}  # the checkout may have CRLF line ends
-  [[ -n "$text" ]] || die "$SRC/$file is empty"
+  [[ "$text" == *$'\njobs:\n'* ]] || die "$SRC/$file is not a whole workflow"
 
   case "$file" in
     security.yml)
@@ -52,7 +52,7 @@ render() {
       security.yml|pinact.yml|bypass-audit.yml)
         # These would end a string in the YAML, shell or jq text.
         case "$branch" in *[][*?%\'\"\$\`\\]*)
-          die "branch '$branch' needs escaping: print $file for main, then replace each main that names the branch by hand" ;;
+          die "branch '$branch' is not supported: it needs a different escape in each part of $file" ;;
         esac
         # + and ! are pattern characters in a branch filter. YAML turns \\ into one backslash.
         filter=$(sed 's/[+!]/\\\\&/g' <<< "$branch") || die "cannot escape the branch name"
@@ -114,8 +114,8 @@ self_test() {
   SRC="$tmp" refuse security.yml main public
   SRC="$tmp" refuse pinact.yml trunk public
   SRC="$tmp" refuse scorecard.yml main public  # missing
-  printf '\r\n' > "$tmp/scorecard.yml"
-  SRC="$tmp" refuse scorecard.yml main public  # empty
+  echo 'name: OpenSSF Scorecard' > "$tmp/scorecard.yml"
+  SRC="$tmp" refuse scorecard.yml main public  # cut short
 
   if [[ "$fail" == 0 ]]; then echo "self-test: PASS"; else echo "self-test: FAIL"; return 1; fi
 }

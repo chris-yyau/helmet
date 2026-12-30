@@ -89,7 +89,7 @@ Run this in the target repo. Set `T`, and list only the files that you need. The
 bash <<'EOF'
 set -euo pipefail
 T="<absolute path of this skill's folder>/scripts/workflow-template.sh"
-cd "$(git rev-parse --show-toplevel)"
+root=$(git rev-parse --show-toplevel); cd "$root"
 ORIGIN=$(git remote get-url origin | sed 's#^\(https*://\)[^/@]*@#\1#')  # without a token
 BRANCH=$(gh repo view "$ORIGIN" --json defaultBranchRef -q .defaultBranchRef.name)
 VISIBILITY=$(gh repo view "$ORIGIN" --json visibility -q '.visibility | ascii_downcase')
@@ -107,6 +107,7 @@ for f in security.yml pinact.yml scorecard.yml scheduled-cve-scan.yml; do
     ln "$tmp" "$out"
     echo "installed $f"; continue
   fi
+  [ -f "$out" ] || { echo "$out is not a file"; exit 1; }
   rc=0; printf '%s\n' "$text" | diff "$out" - || rc=$?  # never overwrites a file
   case $rc in 0) echo "same      $f" ;; 1) echo "DIFFERS   $f" ;; *) exit "$rc" ;; esac
 done
