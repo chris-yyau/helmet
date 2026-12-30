@@ -90,13 +90,13 @@ grep -nB 0 -A 5 'upload-artifact' .github/workflows/*.yml | grep -E 'retention-d
 | Checkov in security.yml | `grep -q 'checkov' .github/workflows/security.yml` | Found |
 | Zizmor in security.yml | `grep -q 'zizmor' .github/workflows/security.yml` | Found |
 | Trivy in security.yml | `grep -q 'trivy' .github/workflows/security.yml` | Found. Trivy in the compliance job is not enough: that job runs on pushes only |
-| Scanner gates in security.yml | `<plugin root>/scripts/check-fleet-scanner-invariants.sh "$OWNER/$REPO"` (plugin root = two folders above this skill's folder; needs PyYAML) | Exit 0: Semgrep, Checkov, Zizmor and Trivy run on PRs and fail on findings. It reads the file on the default branch. If this checkout's copy is different (`gh api "repos/$OWNER/$REPO/contents/.github/workflows/security.yml" -H "Accept: application/vnd.github.raw"` prints the one it read), the difference must not remove or weaken a scanner |
+| Scanner gates in security.yml | `<plugin root>/scripts/check-fleet-scanner-invariants.sh "$OWNER/$REPO"` (plugin root = two folders above this skill's folder; needs PyYAML) | Exit 0: Semgrep, Checkov, Zizmor and Trivy start on PRs and fail on findings. It does not check the file list in the `changes` job, so read that yourself: it must match the repo's languages. It reads the file on the default branch. If this checkout's copy is different (`gh api "repos/$OWNER/$REPO/contents/.github/workflows/security.yml" -H "Accept: application/vnd.github.raw"` prints the one it read), the difference must not remove or weaken a scanner |
 | Reports summary job | `grep -q 'GITHUB_STEP_SUMMARY' .github/workflows/security.yml` | Found |
 | Artifact retention set | `grep -q 'retention-days' .github/workflows/scorecard.yml` | Found where upload-artifact is used |
 
 ### CI Speed
 
-Read `b0-speed.md` and run its baseline. It fills the "CI speed" row below.
+Read `b0-speed.md`, run its baseline and check every row of its table. This fills the "CI speed" row below.
 
 ### Present Results
 Show a summary table:

@@ -61,7 +61,7 @@ With a path filter job (`filter`, output `code`; also in `advisory`), the shards
 - `test`: `needs: [filter, test-shard]`, pass `FILTER` (`needs.filter.result`) and `CODE` (`needs.filter.outputs.code`) too, and run `case "$FILTER/$CODE/$SHARDS" in success/true/success|success/false/skipped) ;; *) exit 1 ;; esac`
 
 - **Use the whole runner first.** Playwright and some others default to one worker on a 2-core runner. Measure two workers on two threads before adding shards: a worker is free, a shard repeats setup.
-- **Pick the count from measured time.** The slowest piece that the runner cannot split is the floor (a test file; with Playwright's `fullyParallel`, one test or serial group). Shards past `total / slowest piece` add setup minutes and save nothing.
+- **Pick the count from measured time.** The slowest piece that the runner cannot split is the floor (a test file; with Playwright's `fullyParallel`, one test or serial group). Add a shard only while the measured time still falls by more than the extra setup is worth.
 - **Runners assign shards before runtime skips.** A spec that skips itself on two of three browsers puts all its real work in one shard. Run such specs in their own invocation, with the browser on the command line (`--project=chromium`), and keep every browser for the other specs. Compare `--list` before and after: only the tests that skipped themselves may be gone.
 - **Path-filter in a job before the matrix**, not inside each shard, or a docs-only PR boots every shard to do nothing.
 - **Re-measure when the suite grows.** Shards sized for today's suite are slow again after it doubles.
