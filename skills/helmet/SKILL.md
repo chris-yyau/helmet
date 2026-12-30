@@ -83,7 +83,7 @@ The sections in this table are in `references/`. Read a file when you reach its 
 
 Do not retype these six workflows. `scripts/workflow-template.sh`, in this skill's folder, prints helmet's own live file with the few changes that another repo needs: `security.yml`, `pinact.yml`, `scorecard.yml`, `scheduled-cve-scan.yml`, `dependabot-auto-merge.yml` and `bypass-audit.yml`. In Shipping mode, never add `dependabot-auto-merge.yml`; `bypass-audit.yml` is optional there (see "Shipping Mode").
 
-Run this in the target repo. Set `T`, and list only the files that you need. The branch and the visibility come from the `origin` remote:
+Run this in the target repo. Set `T`, and list only the files that you need. The branch and the visibility come from the `origin` remote; if the target is another remote, change that name:
 
 ```bash
 bash <<'EOF'

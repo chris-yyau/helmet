@@ -50,8 +50,8 @@ render() {
   if [[ "$branch" != main ]]; then
     case "$file" in
       security.yml|pinact.yml|bypass-audit.yml)
-        # Git allows none of these in a branch name.
-        case "$branch" in *[*?[\\]*) die "'$branch' is not a branch name" ;; esac
+        # Git allows none of the first four in a branch name, and GitHub reads ${{ as an expression.
+        case "$branch" in *[*?[\\]*|*'${{'*) die "branch '$branch' cannot be used in a branch filter" ;; esac
         # + and ! are pattern characters in a branch filter. YAML turns \\ into \, and \" into ".
         filter=$(sed -e 's/[+!]/\\\\&/g' -e 's/"/\\"/g' <<< "$branch") || die "cannot escape the branch name"
         swap 'branches: [main]' "branches: [\"$filter\"]" ;;
@@ -99,7 +99,7 @@ self_test() {
   refuse release.yml main public
   refuse ../workflows/pinact.yml main public
   # shellcheck disable=SC2016  # literal characters
-  for got in 'a/*' 'a?' 'a[b' 'a\b'; do refuse pinact.yml "$got" public; done
+  for got in 'a/*' 'a?' 'a[b' 'a\b' 'a${{b}}'; do refuse pinact.yml "$got" public; done
   # shellcheck disable=SC2016
   for got in "a'b" 'a"b' 'a$b' 'a`b' 'a%b'; do refuse bypass-audit.yml "$got" public; done
   [[ "$(render pinact.yml '開發@2' public)" == *'branches: ["開發@2"]'* ]] || bad "a plain branch name was refused"
