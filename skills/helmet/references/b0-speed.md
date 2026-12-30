@@ -1,0 +1,83 @@
+### CI Speed Checks (measure first, then cut)
+
+Speed work never drops a required check or weakens a gate. Find where the time goes before changing anything — on small repos most of a job is runner setup, not the checks themselves.
+
+**1. Baseline.** Split every job of the last 50 runs into queue / prep / run:
+
+```bash
+"$SKILL/scripts/ci-timing.sh"               # run from the target repo; SKILL = this skill's base directory
+SINCE="2026-01-31T12:00:00Z" "$SKILL/scripts/ci-timing.sh"   # the "after" pass: use the merge time
+```
+
+High `queue` → runner contention (macOS limit, too many parallel jobs). High `prep` → caching or tool installs. High `run` → the checks themselves (shard, dedupe). Save the output; it is the "before" column. It averages successful jobs only, so look separately at a job that is missing from it (it may always fail or be cancelled), and open one run of the slowest job to confirm its split: `prep` is told from step names.
+
+| Check | How to verify | Fix |
+|-------|--------------|-----|
+| Stale PR runs cancelled, main runs never | Concurrency row under Workflow Hardening in `b0-audit.md` | `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` |
+| Docs-only changes skip CI without blocking merge | B2 path-filter template; Section N `changes` job | push: `paths-ignore`; PR: job-level skip (a skipped job counts as passing, a workflow that never started leaves required checks pending) |
+| setup-* caches on, nothing useless cached | Cache rows in `b0-audit.md` + B3.0 in `b2-hardening.md` | `cache:` input / `Swatinem/rust-cache`; don't cache what the job never reads (the 10 GB per-repo budget is LRU-evicted) |
+| Tools are prebuilt, not compiled in CI | `grep -rn --include='*.yml' --include='*.yaml' -e 'go install' -e 'cargo install' .github/workflows` returns nothing | `taiki-e/install-action`, a pinned release binary, or the tool's setup action |
+| `needs:` only where data or ordering is required | For each `needs: X`, the job reads `needs.X.outputs`/`needs.X.result`, downloads X's artifact, or is a deliberate gate (release after tests, scanner after `changes`) | Delete the edge so the jobs run in parallel |
+| Longest suite split across runners | The slowest `run` job in the baseline is under ~2× the next one | `strategy.matrix` shard (`--shard i/n` for jest/vitest/playwright, `pytest-split`, `go test` by package). See **Sharding a required check** |
+| macOS only where macOS is needed | `grep -rn --include='*.yml' --include='*.yaml' 'macos' .github/workflows` → each hit builds/tests Apple targets | Format, lint, typecheck and dependency audit move to `ubuntu-latest`. Free accounts get 5 concurrent macOS jobs shared by every workflow (10× minute cost) |
+| Each commit runs once | In a workflow that also has `pull_request`, `push:` lists only long-lived branches (the default one, and release or maintenance branches that need their own runs); `on: [push, pull_request]` runs everything twice per PR commit | Limit `push` to those branches, after checking that no deploy or release reads the feature-branch or tag runs, and that `pull_request` (its branches, paths and types) still runs everything that loses its push run |
+| No duplicated work | The same lint/test/scan does not run in two jobs or workflows; a job only restores caches and toolchains it uses (a frontend-only job doesn't pull the Rust cache) | Keep one owner per check |
+| Warm rebuild is near zero | Build twice locally; the second build should be close to instant | Dockerfile: `COPY` the lockfile and install dependencies *before* `COPY . .`; make/build targets must point at files that exist (a missing target rebuilds every time) |
+
+**Sharding a required check.** Keep the check's name and its job ID on a small aggregator job, so branch protection and the lock's `job` field don't change. Record the job in the lock's `advisory` list (one entry covers every shard: `{"name": "test-shard", "source_app": "github-actions", "workflow": ".github/workflows/tests.yml", "job": "test-shard"}`), or surface (e) reports it as unregistered. In B1b, `TEST_CHECKS` names the aggregator (`test`), not the shards.
+
+The template is only for a job that reports one check and has no matrix, `if:`, `needs:` or outputs. Design the split of any other job yourself, and check that every combination still runs, an intended skip still passes, other jobs still get its outputs, every required name still reports, and the lock matches. If the job uploads coverage, keep the flags and let every shard upload its report (Codecov merges the uploads of one commit). An uploaded artifact needs a name per shard.
+
+```yaml
+  test-shard:
+    permissions: { contents: read }   # plus whatever the existing job has
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: { shard: [1, 2, 3, 4] }
+    steps:
+      # ... the existing test job's harden-runner, checkout, toolchain and install steps ...
+      - run: npm test -- "--shard=$SHARD/$TOTAL"
+        env: { SHARD: "${{ matrix.shard }}", TOTAL: "${{ strategy.job-total }}" }
+  test:                    # must report the required name: keep the old job's `name:` here, not on the shards
+    needs: test-shard
+    if: always()           # a skipped required check counts as passing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # ... harden-runner ...
+      - name: Shards passed
+        run: test "$SHARDS" = success
+        env: { SHARDS: "${{ needs.test-shard.result }}" }
+```
+
+With a path filter job (`filter`, output `code`; also in `advisory`), the shards may skip, so the aggregator must accept exactly that case and nothing else:
+
+- `test-shard`: `needs: filter` and `if: needs.filter.outputs.code == 'true'`
+- `test`: `needs: [filter, test-shard]`, pass `FILTER` (`needs.filter.result`) and `CODE` (`needs.filter.outputs.code`) too, and run `case "$FILTER/$CODE/$SHARDS" in success/true/success|success/false/skipped) ;; *) exit 1 ;; esac`
+
+- **Use the whole runner first.** Playwright and some others default to one worker on a 2-core runner. Measure two workers on two threads before adding shards: a worker is free, a shard repeats setup.
+- **Pick the count from measured time.** The slowest piece that the runner cannot split is the floor (a test file; with Playwright's `fullyParallel`, one test or serial group). Shards past `total / slowest piece` add setup minutes and save nothing.
+- **Runners assign shards before runtime skips.** A spec that skips itself on two of three browsers puts all its real work in one shard. Run such specs in their own invocation, with the browser on the command line (`--project=chromium`), and keep every browser for the other specs. Compare `--list` before and after: only the tests that skipped themselves may be gone.
+- **Path-filter in a job before the matrix**, not inside each shard, or a docs-only PR boots every shard to do nothing.
+- **Re-measure when the suite grows.** Shards sized for today's suite are slow again after it doubles.
+- **Private repos pay per shard.** Each one repeats setup and rounds up to a minute. Read the next section before adding shards there.
+
+**Private repos: count minutes, not only seconds.** This is about standard GitHub-hosted runners: they are free for public repos (larger runners are billed everywhere, self-hosted ones use no allowance). Private repos share one monthly allowance per account, every job rounds up to a full minute, and when the allowance and the spending limit are used up **every such job in every private repo fails within seconds** with "recent account payments have failed or your spending limit needs to be increased". That is a billing stop, not a CI bug: report it to the user, don't edit workflows around it.
+
+```bash
+# Minutes per repo this month (org owner token). Personal account: /users/<login>/settings/billing/usage
+gh api "/organizations/$ORG/settings/billing/usage?year=$(date +%Y)&month=$(date +%-m)" --jq '
+  [.usageItems[] | select(.product | test("actions"; "i")) | select(.unitType | test("minute"; "i"))]
+  | group_by(.repositoryName) | map({repo: .[0].repositoryName, minutes: (map(.quantity) | add)})
+  | sort_by(-.minutes)[] | "\(.minutes | floor)\t\(.repo)"'
+```
+
+Cut in this order; the first two cost nothing:
+
+1. **Runs that repeat.** An unfiltered `push` runs every PR commit twice: limit it as the "Each commit runs once" row says.
+2. **Jobs that boot to do nothing.** Filter in one job, before the matrix.
+3. **Setup repeated per shard.** `shards × setup` is the price of the speed. Compare it with what 1 and 2 save.
+
+**2. After.** Merge the changes, let at least ~5 runs of each workflow complete, then re-run the script with `SINCE` set to the merge time so pre-change runs don't dilute the averages. Present a before/after table per workflow/job (queue / prep / run / total) and iterate on whichever column is still largest.
