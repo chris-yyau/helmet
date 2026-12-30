@@ -35,6 +35,7 @@ render() {
     *) die "no template named '$file'" ;;
   esac
   text=$(cat "$SRC/$file") || die "cannot read $SRC/$file"
+  text=${text//$'\r'/}  # the checkout may have CRLF line ends
   [[ -n "$text" ]] || die "$SRC/$file is empty"
 
   case "$file" in
@@ -49,9 +50,10 @@ render() {
   if [[ "$branch" != main ]]; then
     case "$file" in
       security.yml|pinact.yml|bypass-audit.yml)
-        # A branch filter is a pattern, so a character such as + has another meaning there.
-        [[ "$branch" =~ ^[A-Za-z0-9._/-]+$ ]] \
-          || die "branch '$branch' needs an escaped filter: print $file for main, then replace each main that names the branch by hand"
+        # These have another meaning in a branch filter, or in the shell and jq text of bypass-audit.yml.
+        case "$branch" in *[]\[*?+!%\'\"\$\`\\]*)
+          die "branch '$branch' needs escaping: print $file for main, then replace each main that names the branch by hand" ;;
+        esac
         swap 'branches: [main]' "branches: [\"$branch\"]" ;;
     esac
     if [[ "$file" == bypass-audit.yml ]]; then
@@ -67,16 +69,17 @@ render() {
 self_test() {
   local fail=0 f got
   bad() { echo "FAIL: $*"; fail=1; }
+  live() { tr -d '\r' < "$SRC/$1"; }  # as render does
 
   # A public repo on main gets every file unchanged, except for one line in security.yml.
   for f in pinact scorecard scheduled-cve-scan dependabot-auto-merge bypass-audit; do
-    render "$f.yml" main public | cmp -s - "$SRC/$f.yml" || bad "$f.yml is not the live file"
+    render "$f.yml" main public | cmp -s - <(live "$f.yml") || bad "$f.yml is not the live file"
   done
-  got=$(render security.yml main public | diff "$SRC/security.yml" - | grep '^[<>]' || true)
+  got=$(render security.yml main public | diff <(live security.yml) - | grep '^[<>]' || true)
   [[ "$got" == '<         run: zizmor --config .zizmor.yml .github/workflows/
 >         run: zizmor --min-severity high --min-confidence high .github/workflows/' ]] || bad "security.yml: $got"
 
-  got=$(render scorecard.yml main private | diff "$SRC/scorecard.yml" - | grep '^>' || true)
+  got=$(render scorecard.yml main private | diff <(live scorecard.yml) - | grep '^>' || true)
   [[ "$got" == '>           publish_results: false' ]] || bad "a private repo would publish: $got"
 
   for f in security pinact bypass-audit; do
@@ -87,23 +90,28 @@ self_test() {
   got=$(grep -vE '^[[:space:]]*#' <<< "$got" | grep -wn main || true)
   [[ -z "$got" ]] || bad "bypass-audit.yml still names main: $got"
 
+  local tmp; tmp=$(mktemp -d)
+
   # Errors print nothing on stdout.
   refuse() { local out rc=0; out=$(render "$@" 2>/dev/null) || rc=$?; [[ "$rc" == 2 && -z "$out" ]] || bad "accepted: $*"; }
   refuse release.yml main public
   refuse ../workflows/pinact.yml main public
-  refuse pinact.yml 'release+x' public
+  # shellcheck disable=SC2016  # literal characters
+  for got in 'a+b' 'a!b' 'a]b' "a'b" 'a"b' 'a$b' 'a`b' 'a%b' 'a\b'; do refuse pinact.yml "$got" public; done
+  [[ "$(render pinact.yml '開發@2' public)" == *'branches: ["開發@2"]'* ]] || bad "a plain branch name was refused"
+  live security.yml | sed $'s/$/\r/' > "$tmp/security.yml"
+  [[ "$(SRC="$tmp" render security.yml main public)" == "$(render security.yml main public)" ]] || bad "CRLF source"
   render scorecard.yml 'release+x' private > /dev/null || bad "scorecard.yml does not use the branch, but was refused"
   refuse pinact.yml '' public
   refuse pinact.yml main PUBLIC
 
   # A swap must find its text once: not zero times, and not twice.
-  local tmp; tmp=$(mktemp -d)
-  sed 's/zizmor --config/zizmor --persona auditor --config/' "$SRC/security.yml" > "$tmp/security.yml"
-  sed 's/^    branches: \[main\]$/&\'$'\n''&/' "$SRC/pinact.yml" > "$tmp/pinact.yml"
+  live security.yml | sed 's/zizmor --config/zizmor --persona auditor --config/' > "$tmp/security.yml"
+  live pinact.yml | sed 's/^    branches: \[main\]$/&\'$'\n''&/' > "$tmp/pinact.yml"
   SRC="$tmp" refuse security.yml main public
   SRC="$tmp" refuse pinact.yml trunk public
   SRC="$tmp" refuse scorecard.yml main public  # missing
-  : > "$tmp/scorecard.yml"
+  printf '\r\n' > "$tmp/scorecard.yml"
   SRC="$tmp" refuse scorecard.yml main public  # empty
   rm -rf "$tmp"
 

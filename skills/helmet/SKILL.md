@@ -92,12 +92,13 @@ T="<this skill's folder>/scripts/workflow-template.sh"
 R="<owner>/<repo>"
 BRANCH=$(gh api "repos/$R" --jq .default_branch)
 VISIBILITY=$(gh api "repos/$R" --jq .visibility)
-mkdir -p .github/workflows
 # Standard mode: also dependabot-auto-merge.yml and bypass-audit.yml.
 for f in security.yml pinact.yml scorecard.yml scheduled-cve-scan.yml; do
   out=".github/workflows/$f"
+  for p in .github .github/workflows "$out"; do [ ! -L "$p" ] || { echo "$p is a symlink"; exit 1; }; done
   text=$(bash "$T" "$f" "$BRANCH" "$VISIBILITY")
-  if [ ! -e "$out" ] && [ ! -L "$out" ]; then
+  mkdir -p .github/workflows
+  if [ ! -e "$out" ]; then
     # ln refuses an existing file, and a stopped run leaves no partial workflow.
     tmp=$(mktemp "$out.XXXXXX"); printf '%s\n' "$text" > "$tmp"; chmod 644 "$tmp"
     ln "$tmp" "$out"; rm "$tmp"
