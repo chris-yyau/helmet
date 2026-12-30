@@ -33,6 +33,8 @@ jobs:
         run: ./scripts/check-template-pins.sh
       - name: Template-parity self-test (fixtures)
         run: ./scripts/check-template-pins.sh --self-test
+      - name: Workflow template self-test
+        run: ./skills/helmet/scripts/workflow-template.sh --self-test
       - name: Test required-checks drift detector
         run: ./scripts/test-check-required-checks.sh
       # PyYAML is the fleet scanner-invariants checker's parser dependency — not
