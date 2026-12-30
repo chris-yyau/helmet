@@ -90,7 +90,7 @@ bash <<'EOF'
 set -euo pipefail
 T="<absolute path of this skill's folder>/scripts/workflow-template.sh"
 root=$(git rev-parse --show-toplevel); cd "$root"
-ORIGIN=$(git remote get-url origin | sed 's#^\(https*://\)[^/@]*@#\1#')  # without a token
+ORIGIN=$(git remote get-url origin | sed 's#^\(https*://\)[^/@]*@#\1#')  # without a token; gh also takes git@host:owner/repo
 BRANCH=$(gh repo view "$ORIGIN" --json defaultBranchRef -q .defaultBranchRef.name)
 VISIBILITY=$(gh repo view "$ORIGIN" --json visibility -q '.visibility | ascii_downcase')
 echo "branch $BRANCH, $VISIBILITY"

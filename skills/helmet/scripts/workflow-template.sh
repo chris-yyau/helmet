@@ -36,7 +36,9 @@ render() {
   esac
   text=$(cat "$SRC/$file") || die "cannot read $SRC/$file"
   text=${text//$'\r'/}  # the checkout may have CRLF line ends
-  [[ "$text" == *$'\njobs:\n'* ]] || die "$SRC/$file is not a whole workflow"
+  # Catches an empty or wrong file. It does not prove that the plugin was installed whole:
+  # like every script in a plugin, this one trusts the installer to copy complete files.
+  [[ "$text" == *$'\njobs:\n'* ]] || die "$SRC/$file is not a workflow"
 
   case "$file" in
     security.yml)
@@ -115,7 +117,7 @@ self_test() {
   SRC="$tmp" refuse pinact.yml trunk public
   SRC="$tmp" refuse scorecard.yml main public  # missing
   echo 'name: OpenSSF Scorecard' > "$tmp/scorecard.yml"
-  SRC="$tmp" refuse scorecard.yml main public  # cut short
+  SRC="$tmp" refuse scorecard.yml main public  # not a workflow
 
   if [[ "$fail" == 0 ]]; then echo "self-test: PASS"; else echo "self-test: FAIL"; return 1; fi
 }
