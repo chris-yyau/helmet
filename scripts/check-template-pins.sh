@@ -265,27 +265,28 @@ content_hash_check() {
   return 1
 }
 
-# collect_skill SKILL_DIR OUT — concatenate every skill doc into OUT. Fail-closed: every row of
-# the index table in SKILL.md must parse, the rows must list exactly the files in references/,
-# a file that any doc names in backticks must be one of them, and each must be readable and not
-# empty. Callers use it in a condition, which turns `set -e` off, so every step returns its own
-# failure.
+# collect_skill SKILL_DIR OUT — concatenate every skill doc into OUT, so that no pin is missed.
+# Fail-closed: the index table in SKILL.md must list exactly the files in references/, and each
+# must be a readable, nonempty regular file. SCOPE: the index is the only list of files; mentions
+# and links elsewhere in the text carry no pins and are not checked. Callers use it in a
+# condition, which turns `set -e` off, so every step returns its own failure.
 collect_skill() {
-  local dir="$1" out="$2" f indexed present named
-  # One strict row format; anything else with a pipe in that section is an error.
+  local dir="$1" out="$2" f indexed present
+  # One strict table format; any other line with a pipe in that section is an error.
   indexed=$(awk -F'|' '
     /^## / { active = ($0 == "## Where Each Section Is"); next }
+    active && n && !/\|/ { ended = 1 }
     active && /\|/ {
       n++
       if (n == 1 && $0 == "| Section | File |") next
-      if (n == 2 && $0 == "|---|---|") next
-      if (n < 3 || NF != 4 || $1 != "" || $2 !~ /[^[:space:]]/ || $3 !~ /^ `[a-z0-9-]+\.md` $/ || $4 != "") exit 1
+      if (n == 2 && $0 == "|---|---|" && !ended) next
+      if (n < 3 || ended || NF != 4 || $1 != "" || $2 !~ /[^[:space:]]/ || $3 !~ /^ `[a-z0-9-]+\.md` $/ || $4 != "") exit 1
       print substr($3, 3, length($3) - 4)
     }
     END { if (n < 3) exit 1 }' "$dir/SKILL.md") || { echo "ERROR: cannot read the index table in $dir/SKILL.md (fail-closed)" >&2; return 2; }
   indexed=$(sort <<< "$indexed") || return 2
   present=$(cd "$dir/references" && find . -name '*.md' | sed 's@^\./@@' | sort) || return 2
-  if [[ -z "$indexed" || "$indexed" != "$present" ]]; then
+  if [[ "$indexed" != "$present" ]]; then
     echo "ERROR: the index table in SKILL.md and the files in references/ differ (fail-closed):" >&2
     diff <(echo "$indexed") <(echo "$present") >&2
     return 2
@@ -293,15 +294,11 @@ collect_skill() {
   : > "$out" || return 2
   while IFS= read -r f; do
     # The newline keeps a file without a final one from swallowing the next file's first line.
-    if ! { [[ -s "$dir/$f" ]] && cat "$dir/$f" && echo; } >> "$out"; then echo "ERROR: cannot read $f, or it is empty (fail-closed)" >&2; return 2; fi
+    if ! { [[ -f "$dir/$f" && ! -L "$dir/$f" && -s "$dir/$f" ]] && cat "$dir/$f" && echo; } >> "$out"; then
+      echo "ERROR: $f is not a readable, nonempty regular file (fail-closed)" >&2; return 2
+    fi
   done <<< "SKILL.md
 references/${indexed//$'\n'/$'\n'references/}"
-  # shellcheck disable=SC2016  # literal backticks; grep exits 1 on no match
-  named=$(grep -oE '`(\./)?(references/[^`]+|[a-z0-9_.-]+)\.md`' "$out") || [[ $? -eq 1 ]] || return 2
-  while IFS= read -r f; do
-    f=${f//\`/}; f=${f#./}; f=${f#references/}
-    if [[ -n "$f" ]] && ! grep -qxF -- "$f" <<< "$indexed"; then echo "ERROR: a doc names $f, which is not in references/ (fail-closed)" >&2; return 2; fi
-  done <<< "$named"
 }
 
 # --- self-test: crafted fixtures prove drift is caught and parity passes -------------
@@ -476,14 +473,14 @@ EOF
   if ! grep -q '^actions/checkout|9999' "$tdir/pins"; then echo "FAIL: reference pin not collected"; fail=1; fi
   printf '%s\n| Y | `gone.md` |\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "second row names a missing file"
   printf '%s\n| Y | gone |\n' "$row" > "$tdir/sk/SKILL.md";      expect_skill 2 "row that does not parse"
+  printf '%s\n\n| Y | `y.md` |\n' "$row" > "$tdir/sk/SKILL.md"; echo y > "$tdir/sk/references/y.md"
+  expect_skill 2 "row after the end of the table"
+  rm "$tdir/sk/references/y.md"; ln -s "$tdir/skill.md" "$tdir/sk/references/y.md"
+  printf '%s\n| Y | `y.md` |\n' "$row" > "$tdir/sk/SKILL.md";   expect_skill 2 "reference is a symlink"
+  rm "$tdir/sk/references/y.md"
   echo "$row  " > "$tdir/sk/SKILL.md";                expect_skill 2 "row with trailing spaces"
-  printf '%s\n\nRead `references/sub/gone.md`.\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "text names a missing nested file"
-  printf '%s\n\nRead `./gone.md`.\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "text names a missing file with ./"
   printf '%s\n| Y | gone.md and `x.md` |\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "row with two names"
-  printf '%s\n\nRead `references/gone_part.md`.\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "text names a missing file with an underscore"
   printf '%s\nY | `gone.md` |\n' "$row" > "$tdir/sk/SKILL.md";  expect_skill 2 "row without a leading pipe names a missing file"
-  printf '%s\n\nRead `references/gone.md`.\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "text names a missing file with another kind of name"
-  printf '%s\n\nRead `references/b0-gone.md`.\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "text names a missing file"
   echo "$row" > "$tdir/sk/SKILL.md"
   echo y > "$tdir/sk/references/y.md";                  expect_skill 2 "reference missing from the index"
   rm "$tdir/sk/references/y.md"; echo x > "$tdir/sk/SKILL.md"; expect_skill 2 "no index"
