@@ -1,31 +1,30 @@
 #!/usr/bin/env bash
 # ci-timing.sh — per-job averages (seconds) over the last 50 completed runs of the
-# current repo, slowest job first, with the three slowest steps of each job's
-# slowest run (queue time left out).
+# current repo, slowest job first, with the three slowest steps of each job's slowest run.
 #
 # USAGE: [SINCE=<ISO timestamp>] ci-timing.sh
 #        ci-timing.sh --self-test
 #   SINCE limits to runs created at or after it (use for the "after" pass).
-# queue = created → runner picked it up; total = queue + all steps.
+# queue = created → runner picked it up; run = after that, until the job ends.
 set -euo pipefail
 unset GH_REPO  # it would choose another repo than this checkout
 # shellcheck disable=SC2016  # jq program: its variables are not for the shell
 export JOBS='def secs(a; b): (b | fromdate) - (a | fromdate);
   .jobs[] | select(.conclusion == "success")  # cancelled/failed jobs end early and skew averages
   | ([$run.workflowName, .name, $run.workflowDatabaseId,  # with the id: two files can share a name
-      secs(.created_at; .started_at), secs(.created_at; .completed_at)] | @tsv) + "\t" +
+      secs(.created_at; .started_at), secs(.started_at; .completed_at)] | @tsv) + "\t" +
     ([.steps[] | select(.started_at and .completed_at) | {name, s: secs(.started_at; .completed_at)}]
       | sort_by(-.s)[:3] | map("\(.s)s \(.name | @json)") | join(" | "))'
 
 average() {
   awk -F'\t' '
-    {k = $1 FS $2 FS $3; label[k] = $1 " / " $2 " (" $3 ")"; n[k]++; queue[k] += $4; total[k] += $5; work = $5 - $4}
-    n[k] == 1 || work > most[k] {most[k] = work; steps[k] = $6}
-    END {for (k in n) printf "%.0f\t%.0f\t%d\t%s\t%s\n", total[k] / n[k], queue[k] / n[k], n[k], label[k], steps[k]}' | sort -rn
+    {k = $1 FS $2 FS $3; label[k] = $1 " / " $2 " (" $3 ")"; n[k]++; queue[k] += $4; run[k] += $5}
+    n[k] == 1 || $5 > most[k] {most[k] = $5; steps[k] = $6}
+    END {for (k in n) printf "%.0f\t%.0f\t%d\t%s\t%s\n", run[k] / n[k], queue[k] / n[k], n[k], label[k], steps[k]}' | sort -rn
 }
 
 if [[ "${1:-}" == --self-test ]]; then
-  got=$(for end in 25 05; do  # two runs, of 85 and 65 seconds
+  got=$(for end in 25 05; do  # two runs, of 80 and 60 seconds
     jq -r --argjson run '{"workflowName": "W", "workflowDatabaseId": 7}' "$JOBS" << EOF
 {"jobs": [
   {"name": "failed", "conclusion": "failure", "created_at": "2026-01-01T00:00:00Z", "started_at": null, "completed_at": null, "steps": []},
@@ -38,7 +37,7 @@ if [[ "${1:-}" == --self-test ]]; then
      {"name": "Tests",      "started_at": "2026-01-01T00:00:35Z", "completed_at": "2026-01-01T00:01:${end}Z"}]}]}
 EOF
   done | average)
-  [[ "$got" == $'75\t5\t2\tW / test (7)\t50s "Tests" | 20s "Run npm ci" | 9s "Lint"' ]] || { echo "self-test: FAIL: $got"; exit 1; }
+  [[ "$got" == $'70\t5\t2\tW / test (7)\t50s "Tests" | 20s "Run npm ci" | 9s "Lint"' ]] || { echo "self-test: FAIL: $got"; exit 1; }
   echo "self-test: PASS"; exit
 fi
 
@@ -58,4 +57,4 @@ printf '%s\n' "$runs" | tr '\n' '\0' | xargs -0 -P 10 -n 1 bash -c 'set -o pipef
 
 table=$(cat "$OUT"/* | average)
 [[ -n "$table" ]] || { echo "no successful jobs in the last 50 runs, so there is no baseline" >&2; exit 1; }
-printf 'repo: %s\ntotal\tqueue\tjobs\tworkflow / job (workflow id)\tthree slowest steps of its slowest run without queue\n%s\n' "$repo" "$table"
+printf 'repo: %s\nrun\tqueue\tjobs\tworkflow / job (workflow id)\tthree slowest steps of its slowest run\n%s\n' "$repo" "$table"

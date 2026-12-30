@@ -31,7 +31,7 @@ skills/           Skill definitions (1: helmet — large four-phase onboarding s
 | `./scripts/check-fleet-scanner-invariants.sh --fleet` | Assert each fleet mirror's live `security.yml` still holds the security-critical scanner invariants (fail-closed gates, trivy/semgrep/checkov/zizmor blocking, PR reachability, no main run cancelled or dropped by `concurrency:`); tolerates benign customization. Needs `gh` + PyYAML |
 | `./scripts/check-fleet-scanner-invariants.sh --self-test` | Hermetic fixtures proving the invariant asserter fails closed (runs in the `version-drift` CI job) |
 | `./scripts/check-pin-staleness.sh` | Compare the run-line tool pins (semgrep/checkov/zizmor in `security.yml`, semantic-release set in `release.yml`) against PyPI/npm latest; exit 1 + a markdown table on drift, exit 2 on lookup failure (fail-closed). Powers `pin-staleness.yml`. Needs `curl` + `jq` |
-| `./skills/helmet/scripts/ci-timing.sh` | Average total and queue time per CI job over the last 50 runs of the current repo, and the three slowest steps of its slowest run. `--self-test` runs in the `version-drift` CI job. Needs `gh` + `jq` |
+| `./skills/helmet/scripts/ci-timing.sh` | Average run and queue time per CI job over the last 50 runs of the current repo, and the three slowest steps of its slowest run. `--self-test` runs in the `version-drift` CI job. Needs `gh` + `jq` |
 | `./scripts/check-pin-staleness.sh --self-test` | Hermetic fixtures proving extraction + stale/fresh/error classification (runs in the `version-drift` CI job) |
 
 ## CI Workflows

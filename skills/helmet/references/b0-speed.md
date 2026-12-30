@@ -2,7 +2,7 @@
 
 Speed work never drops a required check or weakens a gate. Find where the time goes before changing anything — on small repos most of a job is runner setup, not the checks themselves.
 
-**1. Baseline.** For every job of the last 50 runs, list the average total and queue time, and the three slowest steps of its slowest run (queue time left out):
+**1. Baseline.** For every job of the last 50 runs, list the average run and queue time, and the three slowest steps of its slowest run:
 
 ```bash
 "$SKILL/scripts/ci-timing.sh"               # run from the target repo; SKILL = this skill's base directory
@@ -18,9 +18,9 @@ High queue → runner contention (macOS limit, too many parallel jobs). Slow ins
 | setup-* caches on, nothing useless cached | Cache rows in `b0-audit.md` + B3.0 in `b2-hardening.md` | `cache:` input / `Swatinem/rust-cache`; don't cache what the job never reads (the 10 GB per-repo budget is LRU-evicted) |
 | Tools are prebuilt, not compiled in CI | `grep -rn --include='*.yml' --include='*.yaml' -e 'go install' -e 'cargo install' .github/workflows` returns nothing | `taiki-e/install-action`, a pinned release binary, or the tool's setup action |
 | `needs:` only where data or ordering is required | For each `needs: X`, the job reads `needs.X.outputs`/`needs.X.result`, downloads X's artifact, or is a deliberate gate (release after tests, scanner after `changes`) | Delete the edge so the jobs run in parallel |
-| Longest suite split across runners | The slowest test job takes under ~2× the next slowest job of any kind (without queue). The table shows three steps per job, so open a run for the rest | `strategy.matrix` shard (`--shard i/n` for jest/vitest/playwright, `pytest-split`, `go test` by package). See **Sharding a required check** |
+| Longest suite split across runners | The slowest test job takes under ~2× the next slowest job of any kind (`run` column). The table shows three steps per job, so open a run for the rest | `strategy.matrix` shard (`--shard i/n` for jest/vitest/playwright, `pytest-split`, `go test` by package). See **Sharding a required check** |
 | macOS only where macOS is needed | `grep -rn --include='*.yml' --include='*.yaml' 'macos' .github/workflows` → each hit builds/tests Apple targets | Format, lint, typecheck and dependency audit move to `ubuntu-latest`. Free accounts get 5 concurrent macOS jobs shared by every workflow (10× minute cost) |
-| A PR commit does not run the same workflow twice | In a workflow that also has `pull_request`, `push:` lists only branches that no PR comes from (normally just the default branch). `on: [push, pull_request]` runs twice for a commit on a PR from the same repo | Limit `push` to those branches. First check that `pull_request` (its branches, paths and types) covers every push run you remove, that a test of the merge with the base is enough (`push` tests the branch itself), and that no deploy, release, tag or branch without a PR needs those runs. A PR with merge conflicts gets no `pull_request` run until they are solved |
+| A PR commit does not run the same workflow twice | In a workflow that also runs on `pull_request` for new commits (the default), `push:` lists only branches that no PR comes from (normally just the default branch). `on: [push, pull_request]` runs twice for a commit on a PR from the same repo | Limit `push` to those branches. First check that `pull_request` (its branches, paths and types) covers every push run you remove, that a test of the merge with the base is enough (`push` tests the branch itself), and that no deploy, release, tag or branch without a PR needs those runs. A PR with merge conflicts gets no `pull_request` run until they are solved |
 | No duplicated work | The same lint/test/scan does not run in two jobs or workflows; a job only restores caches and toolchains it uses (a frontend-only job doesn't pull the Rust cache) | Keep one owner per check |
 | Warm rebuild is near zero | Build twice locally; the second build should be close to instant | Dockerfile: `COPY` the lockfile and install dependencies *before* `COPY . .`; make/build targets must point at files that exist (a missing target rebuilds every time) |
 
@@ -55,8 +55,8 @@ The template is only for a job that installs, runs one test suite and does nothi
         run: |
           test "$SHARDS" = success
           shards=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
-            --jq '.jobs[] | select(.name | test("^test-shard \\([0-9]+\\)$")) | "\(.name) \(.conclusion)"' | sort -V)
-          test "$shards" = "$(printf 'test-shard (%s) success\n' 1 2 3 4)"   # the numbers in the matrix
+            --jq '.jobs[] | select(.name | test("^test-shard \\([1-4]\\)$")) | "\(.name) \(.conclusion)"' | sort -V)
+          test "$shards" = "$(printf 'test-shard (%s) success\n' 1 2 3 4)"   # both lines: the numbers in the matrix
         shell: bash
         working-directory: .   # this job has no checkout, so a workflow default folder does not exist
         env: { SHARDS: "${{ needs.test-shard.result }}", GH_TOKEN: "${{ github.token }}" }
@@ -90,4 +90,4 @@ Cut in this order; the first two cost nothing:
 2. **Jobs that boot to do nothing.** Filter in one job, before the matrix.
 3. **Setup repeated per shard.** `shards × setup` is the price of the speed. Compare it with what 1 and 2 save.
 
-**2. After.** Merge the changes, let at least ~5 runs of each workflow complete, then re-run the script with `SINCE` set to the merge time so pre-change runs don't dilute the averages. Present a before/after table per workflow/job (queue, total, slowest steps) and go on with whatever is still slowest. For a sharded check, take the time from the start of the run to the end of the aggregator in a few runs: averages per shard hide the slowest one.
+**2. After.** Merge the changes, let at least ~5 runs of each workflow complete, then re-run the script with `SINCE` set to the merge time so pre-change runs don't dilute the averages. Present a before/after table per workflow/job (queue, run, slowest steps) and go on with whatever is still slowest. For a sharded check, take the time from the start of the run to the end of the aggregator in a few runs: averages per shard hide the slowest one.
