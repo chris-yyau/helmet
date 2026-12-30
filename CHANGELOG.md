@@ -1,3 +1,10 @@
+## [1.30.1](https://github.com/chris-yyau/helmet/compare/v1.30.0...v1.30.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **helmet:** scan changes in more languages, and keep one copy of each workflow ([#106](https://github.com/chris-yyau/helmet/issues/106)) ([88b5ee3](https://github.com/chris-yyau/helmet/commit/88b5ee3be4a1b7e1ca94d34a64b661de95a0e085))
+
 # [1.30.0](https://github.com/chris-yyau/helmet/compare/v1.29.0...v1.30.0) (2026-12-30)
 
 
