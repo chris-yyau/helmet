@@ -7,7 +7,8 @@
 # action SHAs, but nothing updates the hand-maintained SKILL.md copy — so the template
 # silently drifts behind (the 2026-07-10 audit found harden-runner, checkout, setup-node,
 # and pinact all lagging, pinact by a full major). This turns that drift loud: every
-# action pinned in BOTH must carry the same SHA + version comment.
+# action pinned in BOTH must carry the same SHA + version comment. "SKILL.md" below means the
+# skill's whole text: SKILL.md plus references/*.md (see collect_skill).
 #
 # CONTRACT:
 #   - DRIFT (fails, exit 1): an action pinned in both SKILL.md and a live workflow at a
@@ -264,6 +265,31 @@ content_hash_check() {
   return 1
 }
 
+# collect_skill SKILL_DIR OUT — concatenate SKILL.md and every file in references/ into OUT, so
+# that no pin is missed. Fail-closed: an entry that is not a readable, nonempty, regular *.md
+# file is an error, and so is a references/ without any. SCOPE: the folder is the list of files;
+# a file that was deleted, or that the text of SKILL.md does not point at, is for review to catch,
+# like deleted text. Callers use it in a condition, which turns `set -e` off, so every step
+# returns its own failure.
+collect_skill() {
+  local dir="$1" out="$2" f files n=0 GLOBIGNORE=""  # an inherited GLOBIGNORE would skip files
+  [[ ! -L "$dir/references" ]] || { echo "ERROR: $dir/references is a symlink (fail-closed)" >&2; return 2; }
+  shopt -u failglob nocasematch nullglob  # the same rules whatever the caller's shell options are
+  shopt -s dotglob                        # a hidden file must not hide a pin
+  files=("$dir/SKILL.md" "$dir"/references/*)
+  shopt -u dotglob
+  : > "$out" || return 2
+  for f in "${files[@]}"; do
+    if [[ "$f" == */.DS_Store && -f "$f" && ! -L "$f" ]]; then continue; fi  # macOS Finder writes it; git ignores it
+    # The newline keeps a file without a final one from swallowing the next file's first line.
+    if ! { [[ "$f" == *.md && -f "$f" && ! -L "$f" && -s "$f" ]] && cat "$f" && echo; } >> "$out"; then
+      echo "ERROR: $f is not a readable, nonempty, regular .md file (fail-closed)" >&2; return 2
+    fi
+    n=$((n + 1))
+  done
+  (( n > 1 )) || { echo "ERROR: $dir/references has no .md file (fail-closed)" >&2; return 2; }
+}
+
 # --- self-test: crafted fixtures prove drift is caught and parity passes -------------
 if [[ "${1:-}" == "--self-test" ]]; then
   tdir=$(mktemp -d)
@@ -423,14 +449,39 @@ EOF
   sed -E "s@- run: zizmor --min-severity high --min-confidence high .github/workflows/@- run: ${ZIZMOR_SENTINEL}@" "$bs" > "$chd/m_planted"
   if [[ "$(chk "$bl" "$chd/m_planted")" != "2" ]]; then echo "FAIL: planted literal sentinel not fail-closed"; fail=1; fi
 
+  # pins in every references/ file are collected, not just SKILL.md; anything unexpected there → exit 2.
+  sk="$tdir/sk"; refs="$sk/references"; mkdir -p "$refs"
+  expect_skill() { local got=0; collect_skill "$sk" "$tdir/all" 2>/dev/null || got=$?; if [[ "$got" -ne "$1" ]]; then echo "FAIL: $2 (exit $got, expected $1)"; fail=1; fi; }
+  echo x > "$sk/SKILL.md";                             expect_skill 2 "references/ is empty"
+  # No newline at the end of either file; one is hidden, and its name has a space.
+  printf '%s' "$(sed -n 1p "$tdir/skill.md")" > "$refs/a.md"
+  printf '%s' "$(sed -n 2p "$tdir/skill.md")" > "$refs/.b c.md"; echo x > "$refs/.DS_Store"
+  expect_skill 0 "two references"; cp "$tdir/all" "$tdir/both"
+  GLOBIGNORE="$refs/a.md";                             expect_skill 0 "inherited GLOBIGNORE"; unset GLOBIGNORE
+  if ! cmp -s "$tdir/both" "$tdir/all"; then echo "FAIL: an inherited GLOBIGNORE changed the result"; fail=1; fi
+  extract "$tdir/both" > "$tdir/pins"
+  if [[ "$(cut -d'|' -f1 "$tdir/pins" | xargs)" != "actions/checkout step-security/harden-runner" ]]; then echo "FAIL: a reference pin was not collected"; fail=1; fi
+  rm "$refs/.DS_Store"; mkdir "$refs/.DS_Store";       expect_skill 2 "directory named .DS_Store"; rmdir "$refs/.DS_Store"
+  ln -s a.md "$refs/.DS_Store";                        expect_skill 2 "symlink named .DS_Store"; rm "$refs/.DS_Store"
+  : > "$refs/x.md";                                    expect_skill 2 "empty reference";       rm "$refs/x.md"
+  echo x > "$refs/x.txt";                              expect_skill 2 "file that is not .md";  rm "$refs/x.txt"
+  mkdir -p "$tdir/none/references"; echo x > "$tdir/none/SKILL.md"; echo x > "$tdir/none/references/.DS_Store"
+  if collect_skill "$tdir/none" "$tdir/none.out" 2>/dev/null; then echo "FAIL: references/ with only .DS_Store accepted"; fail=1; fi
+  mkdir "$refs/x.md";                                  expect_skill 2 "directory";             rmdir "$refs/x.md"
+  ln -s a.md "$refs/x.md";                             expect_skill 2 "reference is a symlink"; rm "$refs/x.md"
+  mv "$sk/SKILL.md" "$tdir/s.md";                      expect_skill 2 "no SKILL.md"
+  ln -s ../s.md "$sk/SKILL.md";                        expect_skill 2 "SKILL.md is a symlink"
+  rm "$sk/SKILL.md"; mv "$tdir/s.md" "$sk/SKILL.md";   expect_skill 0 "two references again"
+  mv "$refs" "$tdir/refs";                             expect_skill 2 "no references/"
+  ln -s ../refs "$refs";                               expect_skill 2 "references/ is a symlink"
+
   rm -f "$lf" "$sf"
   if [[ "$fail" -eq 0 ]]; then echo "self-test: PASS"; exit 0; else echo "self-test: FAIL"; exit 1; fi
 fi
 
 # --- main ----------------------------------------------------------------------------
-SKILL="$REPO_ROOT/skills/helmet/SKILL.md"
+SKILL_DIR="$REPO_ROOT/skills/helmet"
 WF_DIR="$REPO_ROOT/.github/workflows"
-if [[ ! -f "$SKILL" ]]; then echo "ERROR: not found: $SKILL" >&2; exit 2; fi
 if [[ ! -d "$WF_DIR" ]]; then echo "ERROR: not found: $WF_DIR" >&2; exit 2; fi
 
 # GitHub runs BOTH .yml and .yaml workflows — cover both, or a tag/stale pin could hide
@@ -444,12 +495,15 @@ if [[ ${#wf_files[@]} -eq 0 ]]; then echo "ERROR: no workflow files in $WF_DIR" 
 # Fail closed on any unreadable input BEFORE extraction: the `|| true` on the extract
 # calls (needed so a benign no-match doesn't abort) would otherwise let a permission
 # error silently drop a workflow and certify parity on a partial read.
-for f in "${wf_files[@]}" "$SKILL"; do
+for f in "${wf_files[@]}"; do
   [[ -r "$f" ]] || { echo "ERROR: cannot read $f — refusing to certify parity (fail-closed)" >&2; exit 2; }
 done
 
-live_f=$(mktemp); skill_f=$(mktemp)
-trap 'rm -f "$live_f" "$skill_f"' EXIT
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+live_f="$work/live"; skill_f="$work/pins"; SKILL="$work/skill"
+: > "$live_f"; : > "$skill_f"  # `|| true` below would hide a failure to create them
+collect_skill "$SKILL_DIR" "$SKILL" || exit 2
 extract "${wf_files[@]}" > "$live_f" || true
 extract "$SKILL"         > "$skill_f" || true
 
@@ -492,7 +546,13 @@ SECURITY_YML="$WF_DIR/security.yml"
 printf '\nWhole-document content parity (security.yml vs SKILL.md Section N)\n\n'
 crc=0
 if [[ -f "$SECURITY_YML" ]]; then
-  content_hash_check "$SECURITY_YML" "$SKILL" || crc=$?
+  # The whole skill must hold one Section N yaml block, and its own file must hold all of it.
+  content_hash_check "$SECURITY_YML" "$SKILL" >/dev/null || crc=$?
+  if [[ "$crc" -lt 2 ]]; then
+    own_rc=0
+    content_hash_check "$SECURITY_YML" "$SKILL_DIR/references/b3-n-security-scanning.md" || own_rc=$?
+    crc=$(( own_rc > crc ? own_rc : crc ))
+  fi
 else
   echo "ERROR: $SECURITY_YML not found — cannot run content parity (fail-closed)" >&2
   crc=2
