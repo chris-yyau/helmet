@@ -35,6 +35,8 @@ jobs:
         run: ./scripts/check-template-pins.sh --self-test
       - name: Test required-checks drift detector
         run: ./scripts/test-check-required-checks.sh
+      - name: Test Dependabot comment dedup
+        run: ./scripts/test-dependabot-comment-dedup.sh
       # PyYAML is the fleet scanner-invariants checker's parser dependency — not
       # otherwise a repo/runner dep, so install it explicitly (the checker fails
       # closed with exit 2 if absent). The --self-test is hermetic (no network/gh).
