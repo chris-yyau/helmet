@@ -499,8 +499,9 @@ for f in "${wf_files[@]}"; do
   [[ -r "$f" ]] || { echo "ERROR: cannot read $f — refusing to certify parity (fail-closed)" >&2; exit 2; }
 done
 
-live_f=$(mktemp); skill_f=$(mktemp); SKILL=$(mktemp)
-trap 'rm -f "$live_f" "$skill_f" "$SKILL"' EXIT
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+live_f="$work/live"; skill_f="$work/pins"; SKILL="$work/skill"
 collect_skill "$SKILL_DIR" "$SKILL" || exit 2
 extract "${wf_files[@]}" > "$live_f" || true
 extract "$SKILL"         > "$skill_f" || true
