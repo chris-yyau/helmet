@@ -73,5 +73,5 @@ printf '%s\n' "$runs" | tr '\n' '\0' | xargs -0 -P 10 -n 1 bash -c 'set -o pipef
     jq -r --argjson run "$1" "$JOBS" > "$OUT/$id"' _
 
 table=$(set -e; cat "$OUT"/* | average)
-[[ -n "$table" ]] || { echo "no successful jobs in the last 50 runs, so there is no baseline" >&2; exit 1; }
+[[ -n "$table" ]] || { echo "no successful jobs with start and end times in the last 50 runs, so there is no baseline" >&2; exit 1; }
 printf 'repo: %s\nrun\tqueue\tjobs\tworkflow / job (workflow id)\tthree slowest steps of its slowest run\n%s\n' "$repo" "$table"
