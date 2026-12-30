@@ -30,11 +30,11 @@ Set up the full CI pipeline for new or existing repos: tests + coverage, action 
 | **Trivy Vuln** | Dependency vulnerability scanning (CRITICAL+HIGH) | `compliance` job in `tests.yml` |
 | **Trivy License** | Dependency license compliance (CRITICAL only) | `compliance` job in `tests.yml` |
 | **LICENSE** | Proprietary repo license (all rights reserved) | `LICENSE` file at repo root |
-| **Cosign** | Keyless binary signing (forge release only) | `.github/workflows/release.yml` |
+| **Cosign** | Keyless binary signing (forge release only) | `.github/workflows/release-build.yml` |
 | **Harden-Runner** | Monitor network egress + detect code overwrite in Actions (Ubuntu only) | First step in every ubuntu job |
 | **Commitlint** | Enforce Conventional Commits format (open-source repos only) | `commitlint.config.mjs` + `commitlint` job in `tests.yml` |
 | **semantic-release** | Auto version bump + changelog + GitHub Release (open-source repos only) | `.releaserc.json` + `.github/workflows/release.yml` |
-| **OpenSSF Scorecard** | Security health score (18 checks, weekly cron + push) | `.github/workflows/scorecard.yml` |
+| **OpenSSF Scorecard** | Security health score (18 checks, weekly cron) | `.github/workflows/scorecard.yml` |
 | **Scheduled CVE Re-scan** | Weekly trivy sweep for CVEs disclosed since the last PR scan — opens a `dependency-cve` issue and fails the run | `.github/workflows/scheduled-cve-scan.yml` |
 | **SECURITY.md** | Vulnerability disclosure policy | `SECURITY.md` at repo root |
 | **Dependabot** | Security alerts + automated version update PRs (GitHub-native) | `.github/dependabot.yml` |

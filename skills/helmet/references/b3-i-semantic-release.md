@@ -153,5 +153,5 @@ For non-Node repos (Go, Rust, Python, Swift), create a minimal root `package.jso
 - Commitlint runs on PRs only (validates all commits in the PR range)
 - semantic-release runs on push to main only (after merge)
 - All repos use the npx CI-only approach (no dev dependencies needed)
-- For **forge** (Rust binary): semantic-release creates the GitHub Release (with tag) via `release.yml`, then `release-build.yml` (triggered by `release: types: [published]`) handles cross-compilation + Cosign signing. Two workflows, clean separation.
+- For **forge** (Rust binary): semantic-release creates the GitHub Release (with tag) via `release.yml`, then `release-build.yml` (triggered by `release: types: [published]`) handles cross-compilation + Cosign signing. Two workflows, clean separation. This needs another token than the default `GITHUB_TOKEN` (see G).
 

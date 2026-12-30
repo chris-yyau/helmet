@@ -48,6 +48,8 @@ jobs:
       # Hermetic (no network) — proves the pin-staleness extraction/classification logic.
       - name: Pin-staleness self-test (fixtures)
         run: ./scripts/check-pin-staleness.sh --self-test
+      - name: CI timing self-test
+        run: ./skills/helmet/scripts/ci-timing.sh --self-test
 
   commitlint:
     runs-on: ubuntu-latest
