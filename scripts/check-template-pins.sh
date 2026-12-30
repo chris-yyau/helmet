@@ -265,42 +265,24 @@ content_hash_check() {
   return 1
 }
 
-# collect_skill SKILL_DIR OUT — concatenate every skill doc into OUT, so that no pin is missed.
-# Fail-closed: the index table in SKILL.md must list exactly the files in references/, and each
-# must be a readable, nonempty regular file. SCOPE: the index is the only list of files; mentions
-# and links elsewhere in the text carry no pins and are not checked. Callers use it in a
+# collect_skill SKILL_DIR OUT — concatenate SKILL.md and every file in references/ into OUT, so
+# that no pin is missed. Fail-closed: an entry that is not a readable, nonempty, regular *.md
+# file is an error, and so is a references/ without any. SCOPE: the folder is the list of files;
+# whether the text of SKILL.md points at each one is not checked here. Callers use it in a
 # condition, which turns `set -e` off, so every step returns its own failure.
 collect_skill() {
-  local dir="$1" out="$2" f indexed present
-  [[ -f "$dir/SKILL.md" && ! -L "$dir/SKILL.md" && ! -L "$dir/references" ]] || { echo "ERROR: $dir/SKILL.md is not a regular file, or references/ is a symlink (fail-closed)" >&2; return 2; }
-  # One strict table format; any other line with a pipe in that section is an error.
-  indexed=$(awk -F'|' '
-    { sub(/\r$/, "") }  # a CRLF checkout is the same table
-    /^## / { active = ($0 == "## Where Each Section Is"); next }
-    active && n && !/\|/ { ended = 1 }
-    active && /\|/ {
-      n++
-      if (n == 1 && $0 == "| Section | File |") next
-      if (n == 2 && $0 == "|---|---|" && !ended) next
-      if (n < 3 || ended || NF != 4 || $1 != "" || $2 !~ /[^[:space:]]/ || $3 !~ /^ `[a-z0-9-]+\.md` $/ || $4 != "") exit 1
-      print substr($3, 3, length($3) - 4)
-    }
-    END { if (n < 3) exit 1 }' "$dir/SKILL.md") || { echo "ERROR: cannot read the index table in $dir/SKILL.md (fail-closed)" >&2; return 2; }
-  indexed=$(sort <<< "$indexed") || return 2
-  present=$(cd "$dir/references" && find . ! -name . | sed 's@^\./@@' | sort) || return 2
-  if [[ "$indexed" != "$present" ]]; then
-    echo "ERROR: the index table in SKILL.md and the files in references/ differ (fail-closed):" >&2
-    diff <(echo "$indexed") <(echo "$present") >&2
-    return 2
-  fi
+  local dir="$1" out="$2" f files
+  [[ ! -L "$dir/references" ]] || { echo "ERROR: $dir/references is a symlink (fail-closed)" >&2; return 2; }
+  shopt -s dotglob  # a hidden file must not hide a pin
+  files=("$dir/SKILL.md" "$dir"/references/*)
+  shopt -u dotglob
   : > "$out" || return 2
-  while IFS= read -r f; do
+  for f in "${files[@]}"; do
     # The newline keeps a file without a final one from swallowing the next file's first line.
-    if ! { [[ -f "$dir/$f" && ! -L "$dir/$f" && -s "$dir/$f" ]] && cat "$dir/$f" && echo; } >> "$out"; then
-      echo "ERROR: $f is not a readable, nonempty regular file (fail-closed)" >&2; return 2
+    if ! { [[ "$f" == *.md && -f "$f" && ! -L "$f" && -s "$f" ]] && cat "$f" && echo; } >> "$out"; then
+      echo "ERROR: $f is not a readable, nonempty, regular .md file (fail-closed)" >&2; return 2
     fi
-  done <<< "SKILL.md
-references/${indexed//$'\n'/$'\n'references/}"
+  done
 }
 
 # --- self-test: crafted fixtures prove drift is caught and parity passes -------------
@@ -462,42 +444,26 @@ EOF
   sed -E "s@- run: zizmor --min-severity high --min-confidence high .github/workflows/@- run: ${ZIZMOR_SENTINEL}@" "$bs" > "$chd/m_planted"
   if [[ "$(chk "$bl" "$chd/m_planted")" != "2" ]]; then echo "FAIL: planted literal sentinel not fail-closed"; fail=1; fi
 
-  # pins in references/ are collected, not just SKILL.md; anything but an exact index → exit 2.
-  mkdir -p "$tdir/sk/references"
-  # shellcheck disable=SC2016  # literal backticks
-  row=$'## Where Each Section Is\n\n| Section | File |\n|---|---|\n| X | `x.md` |'
-  expect_skill() { local got=0; collect_skill "$tdir/sk" "$tdir/all" 2>/dev/null || got=$?; if [[ "$got" -ne "$1" ]]; then echo "FAIL: $2 (exit $got, expected $1)"; fail=1; fi; }
-  echo "$row" > "$tdir/sk/SKILL.md";                    expect_skill 2 "indexed reference missing"
-  : > "$tdir/sk/references/x.md";                       expect_skill 2 "empty reference"
-  printf '%s' "$(sed -n 1p "$tdir/skill.md")" > "$tdir/sk/references/x.md"
-  expect_skill 0 "exact index"
-  mv "$tdir/sk/SKILL.md" "$tdir/index.md"; ln -s "$tdir/index.md" "$tdir/sk/SKILL.md"
-  expect_skill 2 "SKILL.md is a symlink"
-  rm "$tdir/sk/SKILL.md"; mv "$tdir/index.md" "$tdir/sk/SKILL.md"; expect_skill 0 "exact index again"
-  sed $'s/$/\r/' <<< "$row" > "$tdir/sk/SKILL.md";       expect_skill 0 "index with CRLF line ends"
-  mv "$tdir/sk/references" "$tdir/refs"; ln -s "$tdir/refs" "$tdir/sk/references"
-  expect_skill 2 "references is a symlink"
-  rm "$tdir/sk/references"; mv "$tdir/refs" "$tdir/sk/references"
-  echo x > "$tdir/sk/references/z.txt";                  expect_skill 2 "file that is not in the index"
-  rm "$tdir/sk/references/z.txt"; echo "$row" > "$tdir/sk/SKILL.md"; expect_skill 0 "exact index, last time"
+  # pins in every references/ file are collected, not just SKILL.md; anything unexpected there → exit 2.
+  sk="$tdir/sk"; refs="$sk/references"; mkdir -p "$refs"
+  expect_skill() { local got=0; collect_skill "$sk" "$tdir/all" 2>/dev/null || got=$?; if [[ "$got" -ne "$1" ]]; then echo "FAIL: $2 (exit $got, expected $1)"; fail=1; fi; }
+  echo x > "$sk/SKILL.md";                             expect_skill 2 "references/ is empty"
+  # No newline at the end of either file; the second name has a space.
+  printf '%s' "$(sed -n 1p "$tdir/skill.md")" > "$refs/a.md"
+  printf '%s' "$(sed -n 2p "$tdir/skill.md")" > "$refs/b c.md"
+  expect_skill 0 "two references"
   extract "$tdir/all" > "$tdir/pins"
-  if ! grep -q '^actions/checkout|9999' "$tdir/pins"; then echo "FAIL: reference pin not collected"; fail=1; fi
-  printf '%s\n| Y | `gone.md` |\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "second row names a missing file"
-  printf '%s\n| Y | gone |\n' "$row" > "$tdir/sk/SKILL.md";      expect_skill 2 "row that does not parse"
-  printf '%s\n\n| Y | `y.md` |\n' "$row" > "$tdir/sk/SKILL.md"; echo y > "$tdir/sk/references/y.md"
-  expect_skill 2 "row after the end of the table"
-  rm "$tdir/sk/references/y.md"; ln -s "$tdir/skill.md" "$tdir/sk/references/y.md"
-  printf '%s\n| Y | `y.md` |\n' "$row" > "$tdir/sk/SKILL.md";   expect_skill 2 "reference is a symlink"
-  rm "$tdir/sk/references/y.md"
-  echo "$row  " > "$tdir/sk/SKILL.md";                expect_skill 2 "row with trailing spaces"
-  printf '%s\n| Y | gone.md and `x.md` |\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "row with two names"
-  printf '%s\nY | `gone.md` |\n' "$row" > "$tdir/sk/SKILL.md";  expect_skill 2 "row without a leading pipe names a missing file"
-  echo "$row" > "$tdir/sk/SKILL.md"
-  echo y > "$tdir/sk/references/y.md";                  expect_skill 2 "reference missing from the index"
-  rm "$tdir/sk/references/y.md"; echo x > "$tdir/sk/SKILL.md"; expect_skill 2 "no index"
-  echo "$row" > "$tdir/sk/SKILL.md"; rm "$tdir/sk/references/x.md"; mkdir "$tdir/sk/references/x.md"
-  expect_skill 2 "unreadable reference"
-  rmdir "$tdir/sk/references/x.md" "$tdir/sk/references"; expect_skill 2 "no references directory"
+  if [[ "$(cut -d'|' -f1 "$tdir/pins" | xargs)" != "actions/checkout step-security/harden-runner" ]]; then echo "FAIL: a reference pin was not collected"; fail=1; fi
+  : > "$refs/x.md";                                    expect_skill 2 "empty reference";       rm "$refs/x.md"
+  echo x > "$refs/x.txt";                              expect_skill 2 "file that is not .md";  rm "$refs/x.txt"
+  : > "$refs/.x.md";                                   expect_skill 2 "hidden file";           rm "$refs/.x.md"
+  mkdir "$refs/x.md";                                  expect_skill 2 "directory";             rmdir "$refs/x.md"
+  ln -s "$tdir/skill.md" "$refs/x.md";                 expect_skill 2 "reference is a symlink"; rm "$refs/x.md"
+  mv "$sk/SKILL.md" "$tdir/s.md";                      expect_skill 2 "no SKILL.md"
+  ln -s "$tdir/s.md" "$sk/SKILL.md";                   expect_skill 2 "SKILL.md is a symlink"
+  rm "$sk/SKILL.md"; mv "$tdir/s.md" "$sk/SKILL.md";   expect_skill 0 "two references again"
+  mv "$refs" "$tdir/refs";                             expect_skill 2 "no references/"
+  ln -s "$tdir/refs" "$refs";                          expect_skill 2 "references/ is a symlink"
 
   rm -f "$lf" "$sf"
   if [[ "$fail" -eq 0 ]]; then echo "self-test: PASS"; exit 0; else echo "self-test: FAIL"; exit 1; fi
