@@ -271,7 +271,7 @@ content_hash_check() {
 # whether the text of SKILL.md points at each one is not checked here. Callers use it in a
 # condition, which turns `set -e` off, so every step returns its own failure.
 collect_skill() {
-  local dir="$1" out="$2" f files
+  local dir="$1" out="$2" f files GLOBIGNORE=""  # an inherited GLOBIGNORE would skip files
   [[ ! -L "$dir/references" ]] || { echo "ERROR: $dir/references is a symlink (fail-closed)" >&2; return 2; }
   shopt -s dotglob  # a hidden file must not hide a pin
   files=("$dir/SKILL.md" "$dir"/references/*)
@@ -452,6 +452,7 @@ EOF
   printf '%s' "$(sed -n 1p "$tdir/skill.md")" > "$refs/a.md"
   printf '%s' "$(sed -n 2p "$tdir/skill.md")" > "$refs/b c.md"
   expect_skill 0 "two references"
+  GLOBIGNORE="$refs/a.md" expect_skill 0 "inherited GLOBIGNORE"
   extract "$tdir/all" > "$tdir/pins"
   if [[ "$(cut -d'|' -f1 "$tdir/pins" | xargs)" != "actions/checkout step-security/harden-runner" ]]; then echo "FAIL: a reference pin was not collected"; fail=1; fi
   : > "$refs/x.md";                                    expect_skill 2 "empty reference";       rm "$refs/x.md"
