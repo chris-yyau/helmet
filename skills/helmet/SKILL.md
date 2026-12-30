@@ -81,42 +81,15 @@ The sections in this table are in `references/`. Read a file when you reach its 
 
 ## Install a Workflow
 
-Do not retype these six workflows. `scripts/workflow-template.sh`, in this skill's folder, prints helmet's own live file with the few changes that another repo needs: `security.yml`, `pinact.yml`, `scorecard.yml`, `scheduled-cve-scan.yml`, `dependabot-auto-merge.yml` and `bypass-audit.yml`. In Shipping mode, never add `dependabot-auto-merge.yml`; `bypass-audit.yml` is optional there (see "Shipping Mode").
-
-Run this in the target repo. Set `T`, and list only the files that you need. The branch and the visibility come from the `origin` remote; if the target is another remote, change that name:
+Do not retype these six workflows. `scripts/workflow-template.sh`, in this skill's folder, prints helmet's own live file: `security.yml`, `pinact.yml`, `scorecard.yml`, `scheduled-cve-scan.yml`, `dependabot-auto-merge.yml` and `bypass-audit.yml`. In Shipping mode, never add `dependabot-auto-merge.yml`; `bypass-audit.yml` is optional there (see "Shipping Mode").
 
 ```bash
-bash <<'EOF'
-set -euo pipefail
-T="<absolute path of this skill's folder>/scripts/workflow-template.sh"
-root=$(git rev-parse --show-toplevel); cd "$root"
-ORIGIN=$(git remote get-url origin | sed 's#^\(https*://\)[^/@]*@#\1#')  # without a token; gh also takes git@host:owner/repo
-BRANCH=$(gh repo view "$ORIGIN" --json defaultBranchRef -q .defaultBranchRef.name)
-if [ -z "$BRANCH" ]; then BRANCH=$(git symbolic-ref HEAD); BRANCH=${BRANCH#refs/heads/}; fi  # empty remote
-VISIBILITY=$(gh repo view "$ORIGIN" --json visibility -q '.visibility | ascii_downcase')
-echo "branch $BRANCH, $VISIBILITY"
-tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
-# Standard mode: also dependabot-auto-merge.yml and bypass-audit.yml.
-for f in security.yml pinact.yml scorecard.yml scheduled-cve-scan.yml; do
-  out=".github/workflows/$f"
-  for p in .github .github/workflows "$out"; do [ ! -L "$p" ] || { echo "$p is a symlink"; exit 1; }; done
-  text=$(bash "$T" "$f" "$BRANCH" "$VISIBILITY")
-  mkdir -p .github/workflows
-  if [ ! -e "$out" ]; then
-    # ln refuses an existing file, and a stopped run leaves no partial workflow.
-    rm "$tmp"; tmp=$(mktemp "$out.XXXXXX"); printf '%s\n' "$text" > "$tmp"; chmod 644 "$tmp"
-    ln "$tmp" "$out"
-    echo "installed $f"; continue
-  fi
-  [ -f "$out" ] || { echo "$out is not a file"; exit 1; }
-  rc=0; printf '%s\n' "$text" | diff "$out" - || rc=$?  # never overwrites a file
-  case $rc in 0) echo "same      $f" ;; 1) echo "DIFFERS   $f" ;; *) exit "$rc" ;; esac
-done
-EOF
+bash "<this skill's folder>/scripts/workflow-template.sh" security.yml
 ```
 
-- It stops at the first error with a nonzero exit code. Fix the cause and run it again.
-- For a file that differs, the difference is shown and the file is left as it is. Keep the repo's own changes when you update it.
+- Write the output to a temporary file first, and use it only if the script exits 0. Then save it as `.github/workflows/<the same name>` in the target repo. If a file is already there, do not overwrite it: compare the two and keep the repo's own changes. If that path, `.github` or `.github/workflows` is a symlink, stop and ask the user.
+- **The default branch is not `main`:** in `security.yml`, `pinact.yml` and `bypass-audit.yml`, change `branches: [main]` to the branch name in quotes, for example `branches: ['release/2.x']`. In `bypass-audit.yml`, also change `.base.ref == "main"` and the messages that name `main`. If the branch name has characters other than letters, digits, `/`, `.`, `_` and `-`, stop and ask the user: `+`, `!` and quotes mean something else in these places.
+- **The repo is public:** `scorecard.yml` comes with `publish_results: false`. See J before you change it.
 - `security.yml` also needs `.github/scripts/check-pinned-uses.sh` (see B2, in `b2-hardening.md`).
 
 ---
