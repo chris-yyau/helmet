@@ -11,7 +11,7 @@
 # "Run npm ci && npm test" counts as prep. Give install and test a step each.
 set -euo pipefail
 unset GH_REPO  # it would redirect gh away from this checkout
-export PREP='^(Set up |Complete job|Pre |Post |Harden|Run step-security/|Run actions/checkout|Run actions/setup-|Run dtolnay/|Run Swatinem/|Run taiki-e/|Run (npm (ci|i)|pnpm i|uv sync|go mod download|cargo fetch)( |$)|Run yarn$)|(?<!un|Un)[Ii]nstall(?!er|[^ ]*[.](test|spec))'  # not uninstall, installer or install.test.ts
+export PREP='^(Set up |Complete job|Pre |Post |Harden|Run step-security/harden-runner|Run actions/checkout|Run actions/setup-|Run dtolnay/|Run Swatinem/|Run taiki-e/|Run (npm (ci|i)|pnpm i|uv sync|go mod download|cargo fetch)( |$)|Run yarn$)|(?<!un|Un)[Ii]nstall(?!er|[^ ]*[.](test|spec))'  # not uninstall, installer or install.test.ts
 # shellcheck disable=SC2016  # jq program: $run, $q, $t and $p are jq variables
 export JOBS='.jobs[] | select(.conclusion == "success")  # cancelled/failed jobs end early and skew averages
   | ((.started_at|fromdate) - (.created_at|fromdate)) as $q

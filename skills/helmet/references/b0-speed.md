@@ -26,7 +26,7 @@ High `queue` → runner contention (macOS limit, too many parallel jobs). High `
 
 **Sharding a required check.** Keep the check's name and its job ID on a small aggregator job, so branch protection and the lock's `job` field don't change. Record the job in the lock's `advisory` list (one entry covers every shard: `{"name": "test-shard", "source_app": "github-actions", "workflow": ".github/workflows/tests.yml", "job": "test-shard"}`), or surface (e) reports it as unregistered. In B1b, `TEST_CHECKS` names the aggregator (`test`), not the shards.
 
-The template is only for a job that reports one check and has no matrix, `if:`, `needs:` or outputs. Design the split of any other job yourself, and check that every combination still runs, an intended skip still passes, other jobs still get its outputs, every required name still reports, and the lock matches. If the job uploads coverage, keep the flags and let every shard upload its report (Codecov merges the uploads of one commit). An uploaded artifact needs a name per shard.
+The template is only for a job that installs, runs one test suite and does nothing else, and that has no matrix, `if:`, `needs:`, outputs or coverage threshold in the test runner (each shard sees only its part, so it would fail). Move other checks, such as lint, to their own required job first. Design the split of any other job yourself, and check that every combination still runs, an intended skip still passes, other jobs still get its outputs, every required name still reports, and the lock matches. If the job uploads coverage, keep the flags and let every shard upload its report (Codecov merges the uploads of one commit). An uploaded artifact needs a name per shard.
 
 ```yaml
   test-shard:
@@ -71,7 +71,7 @@ With a path filter job (`filter`, output `code`; also in `advisory`), the shards
 
 ```bash
 # Minutes per repo this month (org owner token). Personal account: /users/<login>/settings/billing/usage
-gh api "/organizations/$ORG/settings/billing/usage?year=$(date +%Y)&month=$(date +%-m)" --jq '
+gh api "/organizations/$ORG/settings/billing/usage?year=$(date -u +%Y)&month=$(date -u +%-m)" --jq '
   [.usageItems[] | select(.product | test("actions"; "i")) | select(.unitType | test("minute"; "i"))]
   | group_by(.repositoryName) | map({repo: .[0].repositoryName, minutes: (map(.quantity) | add)})
   | sort_by(-.minutes)[] | "\(.minutes | floor)\t\(.repo)"'
