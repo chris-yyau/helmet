@@ -272,9 +272,10 @@ content_hash_check() {
 # condition, which turns `set -e` off, so every step returns its own failure.
 collect_skill() {
   local dir="$1" out="$2" f indexed present
-  [[ -f "$dir/SKILL.md" && ! -L "$dir/SKILL.md" ]] || { echo "ERROR: $dir/SKILL.md is not a regular file (fail-closed)" >&2; return 2; }
+  [[ -f "$dir/SKILL.md" && ! -L "$dir/SKILL.md" && ! -L "$dir/references" ]] || { echo "ERROR: $dir/SKILL.md is not a regular file, or references/ is a symlink (fail-closed)" >&2; return 2; }
   # One strict table format; any other line with a pipe in that section is an error.
   indexed=$(awk -F'|' '
+    { sub(/\r$/, "") }  # a CRLF checkout is the same table
     /^## / { active = ($0 == "## Where Each Section Is"); next }
     active && n && !/\|/ { ended = 1 }
     active && /\|/ {
@@ -286,7 +287,7 @@ collect_skill() {
     }
     END { if (n < 3) exit 1 }' "$dir/SKILL.md") || { echo "ERROR: cannot read the index table in $dir/SKILL.md (fail-closed)" >&2; return 2; }
   indexed=$(sort <<< "$indexed") || return 2
-  present=$(cd "$dir/references" && find . -name '*.md' | sed 's@^\./@@' | sort) || return 2
+  present=$(cd "$dir/references" && find . ! -name . | sed 's@^\./@@' | sort) || return 2
   if [[ "$indexed" != "$present" ]]; then
     echo "ERROR: the index table in SKILL.md and the files in references/ differ (fail-closed):" >&2
     diff <(echo "$indexed") <(echo "$present") >&2
@@ -473,6 +474,12 @@ EOF
   mv "$tdir/sk/SKILL.md" "$tdir/index.md"; ln -s "$tdir/index.md" "$tdir/sk/SKILL.md"
   expect_skill 2 "SKILL.md is a symlink"
   rm "$tdir/sk/SKILL.md"; mv "$tdir/index.md" "$tdir/sk/SKILL.md"; expect_skill 0 "exact index again"
+  sed $'s/$/\r/' <<< "$row" > "$tdir/sk/SKILL.md";       expect_skill 0 "index with CRLF line ends"
+  mv "$tdir/sk/references" "$tdir/refs"; ln -s "$tdir/refs" "$tdir/sk/references"
+  expect_skill 2 "references is a symlink"
+  rm "$tdir/sk/references"; mv "$tdir/refs" "$tdir/sk/references"
+  echo x > "$tdir/sk/references/z.txt";                  expect_skill 2 "file that is not in the index"
+  rm "$tdir/sk/references/z.txt"; echo "$row" > "$tdir/sk/SKILL.md"; expect_skill 0 "exact index, last time"
   extract "$tdir/all" > "$tdir/pins"
   if ! grep -q '^actions/checkout|9999' "$tdir/pins"; then echo "FAIL: reference pin not collected"; fail=1; fi
   printf '%s\n| Y | `gone.md` |\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "second row names a missing file"
