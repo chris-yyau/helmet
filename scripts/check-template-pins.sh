@@ -548,9 +548,11 @@ crc=0
 if [[ -f "$SECURITY_YML" ]]; then
   # The whole skill must hold one Section N yaml block, and its own file must hold all of it.
   content_hash_check "$SECURITY_YML" "$SKILL" >/dev/null || crc=$?
-  own_rc=0
-  content_hash_check "$SECURITY_YML" "$SKILL_DIR/references/b3-n-security-scanning.md" || own_rc=$?
-  crc=$(( own_rc > crc ? own_rc : crc ))
+  if [[ "$crc" -lt 2 ]]; then
+    own_rc=0
+    content_hash_check "$SECURITY_YML" "$SKILL_DIR/references/b3-n-security-scanning.md" || own_rc=$?
+    crc=$(( own_rc > crc ? own_rc : crc ))
+  fi
 else
   echo "ERROR: $SECURITY_YML not found — cannot run content parity (fail-closed)" >&2
   crc=2
