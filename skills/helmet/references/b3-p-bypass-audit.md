@@ -24,7 +24,7 @@ Detects commits pushed directly to `main` without a PR — i.e., admin bypasses 
 - **Creates a permanent audit trail** — GitHub Issues are durable, searchable, and trigger notifications. Step-summary-only alerts get forgotten.
 - **Label `admin-bypass`** is auto-created on first run (idempotent). Enables filtering: `gh issue list --label admin-bypass`.
 - **Never interpolates `${{ github.event.* }}` into shell** (workflow injection prevention): the actor name is passed via the `env:` block and quoted; the commit list and messages are read from `$GITHUB_EVENT_PATH` with `jq` (file data, never a shell-expanded expression).
-- **Honest about scope** — see Key Decisions section on what this does and doesn't catch.
+- **Honest about scope** — see "Known limitations (accepted)" above for what it does not catch.
 
 **N/A condition:** If `enforce_admins: true` on the repo's branch protection, this workflow provides no value (admins can't bypass in the first place). Safe to omit.
 
