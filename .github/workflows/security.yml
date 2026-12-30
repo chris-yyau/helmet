@@ -9,14 +9,29 @@ on:
       - '.github/**'
       - '**/*.sh'
       - '**/*.js'
+      - '**/*.jsx'
+      - '**/*.mjs'
+      - '**/*.cjs'
+      - '**/*.ts'
+      - '**/*.tsx'
+      - '**/*.mts'
+      - '**/*.cts'
+      - '**/*.go'
+      - '**/*.rs'
+      - '**/*.swift'
+      - '**/*.java'
+      - '**/*.kt'
       - '**/*.py'
       - '**/*.yml'
       - '**/*.yaml'
-      - 'package.json'
+      - '**/package.json'
       - '**/package-lock.json'
       - '**/pnpm-lock.yaml'
       - '**/yarn.lock'
+      - '**/go.mod'
       - '**/go.sum'
+      - '**/pom.xml'
+      - '**/build.gradle*'
       - '**/requirements*.txt'
       - '**/Dockerfile'
       - '**/*.tf'
@@ -81,7 +96,11 @@ jobs:
           # scanner skip). Capturing into a variable with `||` lets us force fail-closed.
           # Pattern is a superset of on: push: paths: globs above — PR scanning is intentionally
           # broader (pyproject.toml, uv.lock, Cargo.lock, Package.resolved added) for safety.
-          changed_files="$(git diff --name-only "$BASE_SHA"...HEAD)" || {
+          export LC_ALL=C  # match names as bytes: they need not be valid UTF-8
+          # -z: without it git quotes a name with non-ASCII characters ("src/\303\251.ts"),
+          # the closing quote defeats the `$` below, and the scanners are skipped. A newline
+          # inside a name becomes "_", so each name stays on one line.
+          changed_files="$(git diff --name-only -z "$BASE_SHA"...HEAD | tr '\n\0' '_\n')" || {
             echo "::warning::git diff failed — running scanners (fail-closed)"
             echo "security=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -110,7 +129,7 @@ jobs:
           # be treated as "false" → security=false → silent scanner skip (fail-OPEN).
           # Flagged by Greptile as residual after the prior git-diff fix.
           grep_status=0
-          grep -qE '\.(sh|js|py|yml|yaml|tf)$|\.github/|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|go\.sum|requirements.*\.txt|Dockerfile|pyproject\.toml|uv\.lock|Cargo\.lock|Cargo\.toml|Package\.resolved|Package\.swift' <<< "$changed_files" || grep_status=$?
+          grep -qE '\.(sh|[cm]?[jt]sx?|py|go|rs|swift|java|kt|yml|yaml|tf)$|\.github/|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|(^|/)go\.mod$|go\.sum|(^|/)pom\.xml$|(^|/)build\.gradle[^/]*$|requirements.*\.txt|Dockerfile|pyproject\.toml|uv\.lock|Cargo\.lock|Cargo\.toml|Package\.resolved|Package\.swift' <<< "$changed_files" || grep_status=$?
           case "$grep_status" in
             0) echo "security=true" >> "$GITHUB_OUTPUT" ;;
             1) echo "security=false" >> "$GITHUB_OUTPUT" ;;
