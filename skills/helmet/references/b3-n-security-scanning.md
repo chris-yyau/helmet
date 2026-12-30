@@ -272,6 +272,8 @@ jobs:
             echo "::error::One or more security scanners failed"
             exit 1
           fi
+
+# end of template (workflow-template.sh looks for this line)
 ```
 
 **Required file:** `.github/scripts/check-pinned-uses.sh` — see B2. Workflow Hardening for the script.

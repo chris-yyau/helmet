@@ -41,3 +41,5 @@ jobs:
           name: scorecard-results
           path: results.sarif
           retention-days: 14
+
+# end of template (workflow-template.sh looks for this line)

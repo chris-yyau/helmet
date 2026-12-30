@@ -253,3 +253,5 @@ jobs:
           fi
           BODY=$(printf '%s\n\n%s. %s\n' "$MARKER" "$REASON" "$CTA")
           gh pr comment "$PR_URL" --body "$BODY"
+
+# end of template (workflow-template.sh looks for this line)

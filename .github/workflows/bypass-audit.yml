@@ -281,3 +281,5 @@ jobs:
             echo "::error::One or more pushed commits could not be audited or filed — failing the run."
             exit 1
           fi
+
+# end of template (workflow-template.sh looks for this line)
