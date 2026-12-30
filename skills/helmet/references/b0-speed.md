@@ -39,6 +39,7 @@ The template is only for a job that reports one check and has no matrix, `if:`, 
     steps:
       # ... the existing test job's harden-runner, checkout, toolchain and install steps ...
       - run: npm test -- "--shard=$SHARD/$TOTAL"
+        shell: bash
         env: { SHARD: "${{ matrix.shard }}", TOTAL: "${{ strategy.job-total }}" }
   test:                    # must report the required name: keep the old job's `name:` here, not on the shards
     needs: test-shard
@@ -49,6 +50,8 @@ The template is only for a job that reports one check and has no matrix, `if:`, 
       # ... harden-runner ...
       - name: Shards passed
         run: test "$SHARDS" = success
+        shell: bash
+        working-directory: .   # this job has no checkout, so a workflow default folder does not exist
         env: { SHARDS: "${{ needs.test-shard.result }}" }
 ```
 

@@ -86,7 +86,7 @@ grep -nB 0 -A 5 'upload-artifact' .github/workflows/*.yml | grep -E 'retention-d
 | Compliance job (SBOM+license+vuln) | `grep -q 'sbom-action' .github/workflows/tests.yml` | Found (N/A for no-dep repos) |
 | Trivy in compliance | `grep -q 'trivy-action\|scanners.*vuln' .github/workflows/tests.yml` | Found (N/A for no-dep repos) |
 | Commitlint job | `grep -q 'commitlint' .github/workflows/tests.yml` | Found (N/A for non-release repos) |
-| Scanner gates in security.yml | `<plugin root>/scripts/check-fleet-scanner-invariants.sh "$OWNER/$REPO"` (plugin root = two folders above this skill's folder; needs PyYAML) | Exit 0: Semgrep, Checkov, Zizmor and Trivy run on PRs and fail on findings. It reads the file on the default branch, not this checkout |
+| Scanner gates in security.yml | `<plugin root>/scripts/check-fleet-scanner-invariants.sh "$OWNER/$REPO"` (plugin root = two folders above this skill's folder; needs PyYAML) | Exit 0: Semgrep, Checkov, Zizmor and Trivy run on PRs and fail on findings. It reads the file on the default branch. For this checkout, read `git diff "origin/$DEFAULT_BRANCH" -- .github/workflows/security.yml`: no difference may remove or weaken a scanner |
 | Reports summary job | `grep -q 'GITHUB_STEP_SUMMARY' .github/workflows/security.yml` | Found |
 | Artifact retention set | `grep -q 'retention-days' .github/workflows/scorecard.yml` | Found where upload-artifact is used |
 

@@ -7,11 +7,11 @@
 #   SINCE limits to runs created at or after it (use for the "after" pass).
 # queue = created → runner picked it up; prep = runner setup/teardown, harden-runner,
 # checkout, toolchain + dependency install steps; run = everything else (the checks);
-# total = queue + prep + run. Prep is told from run by how a step's name starts, so read it as an
-# estimate: "Run npm ci && npm test" counts as prep. Give install and test a step each.
+# total = queue + prep + run. Prep is told from run by a step's name, so read it as an estimate:
+# "Run npm ci && npm test" counts as prep. Give install and test a step each.
 set -euo pipefail
 unset GH_REPO  # it would redirect gh away from this checkout
-export PREP='^(Set up |Complete job|Pre |Post |Harden|Run step-security/|Run actions/checkout|Run actions/setup-|Run dtolnay/|Run Swatinem/|Run taiki-e/|Run (npm (ci|i)|pnpm i|uv sync|go mod download|cargo fetch)( |$)|Run yarn$|Run ((ba)?sh )?([^ ]*/)?install([_-][^ /]+)?[.]sh( |$)|([Ss]etup and |[Dd]ownload and )?[Ii]nstall( |:|$)|[Dd]ependency installation|Run (.* )?install( |$))'
+export PREP='^(Set up |Complete job|Pre |Post |Harden|Run step-security/|Run actions/checkout|Run actions/setup-|Run dtolnay/|Run Swatinem/|Run taiki-e/|Run (npm (ci|i)|pnpm i|uv sync|go mod download|cargo fetch)( |$)|Run yarn$)|(?<!un|Un)[Ii]nstall(?!er|[^ ]*[.](test|spec))'  # not uninstall, installer or install.test.ts
 # shellcheck disable=SC2016  # jq program: $run, $q, $t and $p are jq variables
 export JOBS='.jobs[] | select(.conclusion == "success")  # cancelled/failed jobs end early and skew averages
   | ((.started_at|fromdate) - (.created_at|fromdate)) as $q
@@ -34,6 +34,9 @@ EOF
   )
   # queue 5, prep 10 + 20, run 30, total 65; the failed job is left out
   [[ "$got" == $'W\ttest\t7\t5\t30\t30\t65' ]] || { echo "self-test: FAIL: $got"; exit 1; }
+  check() { [[ "$(jq -n --arg re "$PREP" --arg n "$2" '$n | test($re)')" == "$1" ]] || { echo "self-test: FAIL: '$2' is not $1"; exit 1; }; }
+  for s in "Install deps" "Run npm clean-install" "Run make install-deps" "Run uv pip install x" "Run ./scripts/install-deps.sh" "Dependency installation"; do check true "$s"; done
+  for s in "Run ./uninstall.sh" "Test installer" "Run npm test -- tests/install.test.ts" "Run npm run ci-lint"; do check false "$s"; done
   echo "self-test: PASS"; exit
 fi
 
