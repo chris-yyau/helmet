@@ -18,11 +18,12 @@ die() { echo "ERROR: $*" >&2; exit 2; }
 SRC=$(CDPATH='' cd -P "$(dirname "${BASH_SOURCE[0]}")" && cd -P ../../../.github/workflows && pwd) \
   || die "helmet's workflows are not beside this skill (is the whole plugin installed?)"
 
-# swap OLD NEW — replace OLD in $text. OLD must be there exactly once.
+# swap OLD NEW — replace the whole line OLD in $text. Its text must not be anywhere else.
 swap() {
-  local rest="${text#*"$1"}"
-  [[ "$rest" != "$text" && "$rest" != *"$1"* ]] || die "'$1' is not in $file exactly once"
-  text="${text%%"$1"*}$2$rest"
+  local nl=$'\n'
+  [[ "$text" == *"$nl$1$nl"* ]] || die "the line '$1' is not in $file"
+  text="${text%%"$nl$1$nl"*}$nl$2$nl${text#*"$nl$1$nl"}"
+  [[ "$text" != *"${1##*  }"* ]] || die "'${1##*  }' is in $file more than once"  # without the indent
 }
 
 render() {
@@ -33,15 +34,15 @@ render() {
   esac
   text=$(cat "$SRC/$file") || die "cannot read $SRC/$file"
   text=${text//$'\r'/}  # the checkout may have CRLF line ends
-  [[ "$text" == *$'\njobs:\n'*$'\n# end of template (workflow-template.sh looks for this line)' ]] || die "$SRC/$file is not complete"
+  [[ "$text" == *$'\non:\n'*$'\njobs:\n'*$'\n# end of template (workflow-template.sh looks for this line)' ]] || die "$SRC/$file is not complete"
   case "$file" in
     security.yml)
       # helmet's zizmor config lists exceptions for its own files, so other repos do not get it.
-      swap $'run: zizmor --config .zizmor.yml .github/workflows/\n' \
-           $'run: zizmor --min-severity high --min-confidence high .github/workflows/\n' ;;
+      swap '        run: zizmor --config .zizmor.yml .github/workflows/' \
+           '        run: zizmor --min-severity high --min-confidence high .github/workflows/' ;;
     scorecard.yml)
       # "true" sends the results to a public database: only the owner of a public repo decides that.
-      swap $'publish_results: true\n' $'publish_results: false\n' ;;
+      swap '          publish_results: true' '          publish_results: false' ;;
   esac
   printf '%s\n' "$text" || die "cannot write the output"
 }
@@ -71,8 +72,11 @@ self_test() {
   SRC="$tmp" refuse scorecard.yml "a missing file"
   live scorecard.yml | sed '$d' > "$tmp/scorecard.yml";           SRC="$tmp" refuse scorecard.yml "a file that was cut short"
   live scorecard.yml | sed '/^jobs:$/d' > "$tmp/scorecard.yml";   SRC="$tmp" refuse scorecard.yml "a file without jobs"
+  live scorecard.yml | sed '/^on:$/d' > "$tmp/scorecard.yml";     SRC="$tmp" refuse scorecard.yml "a file without a trigger"
   live scorecard.yml | sed 's/: true$/: yes/' > "$tmp/scorecard.yml";   SRC="$tmp" refuse scorecard.yml "a line that is gone"
+  live scorecard.yml | sed 's/publish_results: true$/& # x/' > "$tmp/scorecard.yml"; SRC="$tmp" refuse scorecard.yml "a longer line"
   live scorecard.yml | sed '/publish_results/{p;}' > "$tmp/scorecard.yml"; SRC="$tmp" refuse scorecard.yml "a line that is there twice"
+  live scorecard.yml | sed '/publish_results/{p;s/^/  /;}' > "$tmp/scorecard.yml"; SRC="$tmp" refuse scorecard.yml "the same text with another indent"
   live security.yml | sed $'s/$/\r/' > "$tmp/security.yml"
   [[ "$(SRC="$tmp" render security.yml)" == "$(render security.yml)" ]] || bad "CRLF source"
 
