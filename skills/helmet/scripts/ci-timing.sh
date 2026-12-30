@@ -15,7 +15,7 @@ export JOBS='def secs(a; b): (b | fromdate) - (a | fromdate);
   | [$run.workflowName, .name, $run.workflowDatabaseId,  # with the id: two files can share a name
      secs(.created_at; .started_at), secs(.created_at; .completed_at),
      ([.steps[] | select(.started_at and .completed_at) | {name, s: secs(.started_at; .completed_at)}]
-      | sort_by(-.s)[:3] | map("\(.s)s \(.name)") | join(" | "))]
+      | sort_by(-.s)[:3] | map("\(.s)s \(.name | @json)") | join(" | "))]
   | @tsv'
 
 average() {
@@ -39,7 +39,7 @@ if [[ "${1:-}" == --self-test ]]; then
      {"name": "Tests",      "started_at": "2026-01-01T00:00:35Z", "completed_at": "2026-01-01T00:01:${end}Z"}]}]}
 EOF
   done | average)
-  [[ "$got" == $'75\t5\t2\tW / test (7)\t50s Tests | 20s Run npm ci | 9s Lint' ]] || { echo "self-test: FAIL: $got"; exit 1; }
+  [[ "$got" == $'75\t5\t2\tW / test (7)\t50s "Tests" | 20s "Run npm ci" | 9s "Lint"' ]] || { echo "self-test: FAIL: $got"; exit 1; }
   echo "self-test: PASS"; exit
 fi
 
@@ -59,4 +59,4 @@ printf '%s\n' "$runs" | tr '\n' '\0' | xargs -0 -P 10 -n 1 bash -c 'set -o pipef
 
 table=$(cat "$OUT"/* | average)
 [[ -n "$table" ]] || { echo "no successful jobs in the last 50 runs, so there is no baseline" >&2; exit 1; }
-printf 'repo: %s\ntotal\tqueue\truns\tworkflow / job (workflow id)\tthree slowest steps of its slowest run without queue\n%s\n' "$repo" "$table"
+printf 'repo: %s\ntotal\tqueue\tjobs\tworkflow / job (workflow id)\tthree slowest steps of its slowest run without queue\n%s\n' "$repo" "$table"

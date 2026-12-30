@@ -18,13 +18,13 @@ High queue → runner contention (macOS limit, too many parallel jobs). Slow ins
 | setup-* caches on, nothing useless cached | Cache rows in `b0-audit.md` + B3.0 in `b2-hardening.md` | `cache:` input / `Swatinem/rust-cache`; don't cache what the job never reads (the 10 GB per-repo budget is LRU-evicted) |
 | Tools are prebuilt, not compiled in CI | `grep -rn --include='*.yml' --include='*.yaml' -e 'go install' -e 'cargo install' .github/workflows` returns nothing | `taiki-e/install-action`, a pinned release binary, or the tool's setup action |
 | `needs:` only where data or ordering is required | For each `needs: X`, the job reads `needs.X.outputs`/`needs.X.result`, downloads X's artifact, or is a deliberate gate (release after tests, scanner after `changes`) | Delete the edge so the jobs run in parallel |
-| Longest suite split across runners | The test steps of the slowest test job together take under ~2× those of the next slowest. The table shows three steps per job, so open a run for the rest | `strategy.matrix` shard (`--shard i/n` for jest/vitest/playwright, `pytest-split`, `go test` by package). See **Sharding a required check** |
+| Longest suite split across runners | The slowest test job takes under ~2× the next slowest job of any kind (without queue). The table shows three steps per job, so open a run for the rest | `strategy.matrix` shard (`--shard i/n` for jest/vitest/playwright, `pytest-split`, `go test` by package). See **Sharding a required check** |
 | macOS only where macOS is needed | `grep -rn --include='*.yml' --include='*.yaml' 'macos' .github/workflows` → each hit builds/tests Apple targets | Format, lint, typecheck and dependency audit move to `ubuntu-latest`. Free accounts get 5 concurrent macOS jobs shared by every workflow (10× minute cost) |
 | A PR commit does not run the same workflow twice | In a workflow that also has `pull_request`, `push:` lists only branches that no PR comes from (normally just the default branch). `on: [push, pull_request]` runs twice for a commit on a PR from the same repo | Limit `push` to those branches. First check that `pull_request` (its branches, paths and types) covers every push run you remove, that a test of the merge with the base is enough (`push` tests the branch itself), and that no deploy, release, tag or branch without a PR needs those runs. A PR with merge conflicts gets no `pull_request` run until they are solved |
 | No duplicated work | The same lint/test/scan does not run in two jobs or workflows; a job only restores caches and toolchains it uses (a frontend-only job doesn't pull the Rust cache) | Keep one owner per check |
 | Warm rebuild is near zero | Build twice locally; the second build should be close to instant | Dockerfile: `COPY` the lockfile and install dependencies *before* `COPY . .`; make/build targets must point at files that exist (a missing target rebuilds every time) |
 
-**Sharding a required check.** Keep the check's name and its job ID on a small aggregator job, so branch protection and the lock's `job` field don't change. Record the job in the lock's `advisory` list (one entry covers every shard: `{"name": "test-shard", "source_app": "github-actions", "workflow": ".github/workflows/tests.yml", "job": "test-shard"}`), or surface (e) reports it as unregistered. In B1b, `TEST_CHECKS` names the aggregator (`test`), not the shards.
+**Sharding a required check.** Keep the check's name and its job ID on a small aggregator job, so branch protection and the lock's `job` field don't change. Record the job in the lock's `advisory` list (one entry covers every shard: `{"name": "test-shard", "source_app": "github-actions", "workflow": ".github/workflows/tests.yml", "job": "test-shard"}`), or surface (e) reports it as unregistered. In B1b, `TEST_CHECKS` has the aggregator's check name (its `name:`, or `test` without one), not the shards.
 
 The template is only for a job that installs, runs one test suite and does nothing else, and that has no matrix, `if:`, `needs:`, outputs or coverage threshold in the test runner (each shard sees only its part, so it would fail). Move other checks, such as lint, to their own required job first. Design the split of any other job yourself, and check that every combination still runs, an intended skip still passes, other jobs still get its outputs, every required name still reports, and the lock matches. If the job uploads coverage, keep the flags and let every shard upload its report (Codecov merges the uploads of one commit). An uploaded artifact needs a name per shard.
 
@@ -45,21 +45,27 @@ The template is only for a job that installs, runs one test suite and does nothi
   test:                    # must report the required name: keep the old job's `name:` here, not on the shards
     needs: test-shard
     if: always()           # a skipped required check counts as passing
+    permissions: { actions: read }
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       # ... harden-runner ...
       - name: Shards passed
-        run: test "$SHARDS" = success
+        # The result can be "success" although a shard never got a runner, so look for each shard too.
+        run: |
+          test "$SHARDS" = success
+          shards=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[] | "\(.name) \(.conclusion)"' | grep -E '^test-shard \([0-9]+\) ' | sort -V)
+          test "$shards" = "$(printf 'test-shard (%s) success\n' 1 2 3 4)"   # the same list as in the matrix
         shell: bash
         working-directory: .   # this job has no checkout, so a workflow default folder does not exist
-        env: { SHARDS: "${{ needs.test-shard.result }}" }
+        env: { SHARDS: "${{ needs.test-shard.result }}", GH_TOKEN: "${{ github.token }}" }
 ```
 
 With a path filter job (`filter`, output `code`; also in `advisory`), the shards may skip, so the aggregator must accept exactly that case and nothing else:
 
 - `test-shard`: `needs: filter` and `if: needs.filter.outputs.code == 'true'`
-- `test`: `needs: [filter, test-shard]`, pass `FILTER` (`needs.filter.result`) and `CODE` (`needs.filter.outputs.code`) too, and run `case "$FILTER/$CODE/$SHARDS" in success/true/success|success/false/skipped) ;; *) exit 1 ;; esac`
+- `test`: `needs: [filter, test-shard]`, pass `FILTER` (`needs.filter.result`) and `CODE` (`needs.filter.outputs.code`) too, and replace the first `test` line with `case "$FILTER/$CODE/$SHARDS" in success/false/skipped) exit 0 ;; success/true/success) ;; *) exit 1 ;; esac`
 
 - **Use the whole runner first.** Playwright and some others default to one worker on a 2-core runner. Measure two workers on two threads before adding shards: a worker is free, a shard repeats setup.
 - **Pick the count from measured time.** A runner cannot split some pieces (a test file; with Playwright's `fullyParallel`, one test or serial group). Every shard needs at least one, because some runners fail on an empty shard, and the slowest one is the floor. Add a shard only while the measured time still falls by more than the extra setup is worth.
