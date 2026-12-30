@@ -7,7 +7,8 @@
 # action SHAs, but nothing updates the hand-maintained SKILL.md copy — so the template
 # silently drifts behind (the 2026-07-10 audit found harden-runner, checkout, setup-node,
 # and pinact all lagging, pinact by a full major). This turns that drift loud: every
-# action pinned in BOTH must carry the same SHA + version comment.
+# action pinned in BOTH must carry the same SHA + version comment. "SKILL.md" below means the
+# skill's whole text: SKILL.md plus references/*.md (see collect_skill).
 #
 # CONTRACT:
 #   - DRIFT (fails, exit 1): an action pinned in both SKILL.md and a live workflow at a
@@ -264,6 +265,25 @@ content_hash_check() {
   return 1
 }
 
+# collect_skill SKILL_DIR OUT — concatenate every skill doc into OUT. Fail-closed on an
+# unreadable or empty file, no references at all, or a reference that the docs name (`b0-audit.md`)
+# but that is missing or empty: a partial read certifies nothing. Callers use it in a condition,
+# which turns `set -e` off, so every step returns its own failure.
+collect_skill() {
+  local dir="$1" out="$2" f named
+  : > "$out" || return 2
+  for f in "$dir/SKILL.md" "$dir"/references/*.md; do
+    # The newline keeps a file without a final one from swallowing the next file's first line.
+    if ! { [[ -s "$f" ]] && cat "$f" && echo; } >> "$out"; then echo "ERROR: cannot read $f, or it is empty — refusing to certify parity (fail-closed)" >&2; return 2; fi
+  done
+  # sed always exits 0 on readable input, so no match is an empty list, not an error.
+  # shellcheck disable=SC2016  # literal backticks
+  named=$(tr '`' '\n' < "$out" | sed -nE 's#^(references/)?([a-d][0-9]?[a-z]?-[a-z0-9-]+\.md)$#\2#p' | sort -u) || return 2
+  while IFS= read -r f; do
+    if [[ -n "$f" && ! -s "$dir/references/$f" ]]; then echo "ERROR: the skill names references/$f, which is missing or empty" >&2; return 2; fi
+  done <<< "$named"
+}
+
 # --- self-test: crafted fixtures prove drift is caught and parity passes -------------
 if [[ "${1:-}" == "--self-test" ]]; then
   tdir=$(mktemp -d)
@@ -423,14 +443,37 @@ EOF
   sed -E "s@- run: zizmor --min-severity high --min-confidence high .github/workflows/@- run: ${ZIZMOR_SENTINEL}@" "$bs" > "$chd/m_planted"
   if [[ "$(chk "$bl" "$chd/m_planted")" != "2" ]]; then echo "FAIL: planted literal sentinel not fail-closed"; fail=1; fi
 
+  # pins in references/ are collected, not just SKILL.md; no references → fail-closed.
+  mkdir -p "$tdir/sk/references"; echo x > "$tdir/sk/SKILL.md"
+  if collect_skill "$tdir/sk" "$tdir/all" 2>/dev/null; then echo "FAIL: missing references not fail-closed"; fail=1; fi
+  cp "$tdir/skill.md" "$tdir/sk/references/x.md"
+  : > "$tdir/sk/SKILL.md"
+  if collect_skill "$tdir/sk" "$tdir/all" 2>/dev/null; then echo "FAIL: empty SKILL.md not fail-closed"; fail=1; fi
+  printf 'no final newline' > "$tdir/sk/SKILL.md"
+  printf '%s' "$(sed -n 1p "$tdir/skill.md")" > "$tdir/sk/references/x.md"
+  collect_skill "$tdir/sk" "$tdir/all"
+  extract "$tdir/all" > "$tdir/pins"
+  if ! grep -q '^actions/checkout|9999' "$tdir/pins"; then echo "FAIL: reference pin not collected"; fail=1; fi
+
+  # a named reference that is missing or empty, or a failed read before a good one → exit 2.
+  # shellcheck disable=SC2016  # literal backticks
+  printf 'Read `references/b0-gone.md`.\n' > "$tdir/sk/SKILL.md"
+  rc4=0; collect_skill "$tdir/sk" "$tdir/all" 2>/dev/null || rc4=$?
+  if [[ "$rc4" -ne 2 ]]; then echo "FAIL: missing named reference not fail-closed ($rc4)"; fail=1; fi
+  : > "$tdir/sk/references/b0-gone.md"
+  rc6=0; collect_skill "$tdir/sk" "$tdir/all" 2>/dev/null || rc6=$?
+  if [[ "$rc6" -ne 2 ]]; then echo "FAIL: empty named reference not fail-closed ($rc6)"; fail=1; fi
+  echo x > "$tdir/sk/SKILL.md"; rm "$tdir/sk/references/b0-gone.md"; mkdir "$tdir/sk/references/a.md"
+  rc5=0; collect_skill "$tdir/sk" "$tdir/all" 2>/dev/null || rc5=$?
+  if [[ "$rc5" -ne 2 ]]; then echo "FAIL: failed read not fail-closed ($rc5)"; fail=1; fi
+
   rm -f "$lf" "$sf"
   if [[ "$fail" -eq 0 ]]; then echo "self-test: PASS"; exit 0; else echo "self-test: FAIL"; exit 1; fi
 fi
 
 # --- main ----------------------------------------------------------------------------
-SKILL="$REPO_ROOT/skills/helmet/SKILL.md"
+SKILL_DIR="$REPO_ROOT/skills/helmet"
 WF_DIR="$REPO_ROOT/.github/workflows"
-if [[ ! -f "$SKILL" ]]; then echo "ERROR: not found: $SKILL" >&2; exit 2; fi
 if [[ ! -d "$WF_DIR" ]]; then echo "ERROR: not found: $WF_DIR" >&2; exit 2; fi
 
 # GitHub runs BOTH .yml and .yaml workflows — cover both, or a tag/stale pin could hide
@@ -444,12 +487,13 @@ if [[ ${#wf_files[@]} -eq 0 ]]; then echo "ERROR: no workflow files in $WF_DIR" 
 # Fail closed on any unreadable input BEFORE extraction: the `|| true` on the extract
 # calls (needed so a benign no-match doesn't abort) would otherwise let a permission
 # error silently drop a workflow and certify parity on a partial read.
-for f in "${wf_files[@]}" "$SKILL"; do
+for f in "${wf_files[@]}"; do
   [[ -r "$f" ]] || { echo "ERROR: cannot read $f — refusing to certify parity (fail-closed)" >&2; exit 2; }
 done
 
-live_f=$(mktemp); skill_f=$(mktemp)
-trap 'rm -f "$live_f" "$skill_f"' EXIT
+live_f=$(mktemp); skill_f=$(mktemp); SKILL=$(mktemp)
+trap 'rm -f "$live_f" "$skill_f" "$SKILL"' EXIT
+collect_skill "$SKILL_DIR" "$SKILL" || exit 2
 extract "${wf_files[@]}" > "$live_f" || true
 extract "$SKILL"         > "$skill_f" || true
 
