@@ -10,17 +10,20 @@ set -euo pipefail
 unset GH_REPO  # it would choose another repo than this checkout
 # shellcheck disable=SC2016  # jq program: its variables are not for the shell
 export JOBS='def secs(a; b): (b | fromdate) - (a | fromdate);
-  .jobs[] | select(.conclusion == "success")  # cancelled/failed jobs end early and skew averages
-  | ([$run.workflowName, .name, $run.workflowDatabaseId,  # with the id: two files can share a name
-      secs(.created_at; .started_at), secs(.started_at; .completed_at), $run.databaseId] | @tsv) + "\t" +
-    ([.steps[] | select(.started_at and .completed_at) | {name, s: secs(.started_at; .completed_at)}]
-      | sort_by(-.s)[:3] | map("\(.s)s \(.name | @json)") | join(" | "))'
+  .jobs[] | ([$run.workflowName, .name, $run.workflowDatabaseId, $run.databaseId] | @tsv)  # with the ids: two files can share a name
+  + if .conclusion != "success" then "" else  # these end early and would skew the averages
+      "\t\(secs(.created_at; .started_at))\t\(secs(.started_at; .completed_at))\t" +
+      ([.steps[] | select(.started_at and .completed_at) | {name, s: secs(.started_at; .completed_at)}]
+        | sort_by(-.s)[:3] | map("\(.s)s \(.name | @json)") | join(" | "))
+    end'
 
 average() {
   awk -F'\t' '
-    {k = $1 FS $2 FS $3; label[k] = $1 " / " $2 " (" $3 ")"; n[k]++; queue[k] += $4; run[k] += $5}
-    seen[k, $6]++ {shared[k] = " [several jobs in one run have this name; give each its own to tell them apart]"}
-    n[k] == 1 || $5 > most[k] {most[k] = $5; steps[k] = $7}
+    {k = $1 FS $2 FS $3}
+    seen[k, $4]++ {shared[k] = " [several jobs in one run have this name; give each its own to tell them apart]"}
+    NF < 7 {next}  # not successful
+    {label[k] = $1 " / " $2 " (" $3 ")"; n[k]++; queue[k] += $5; run[k] += $6}
+    n[k] == 1 || $6 > most[k] {most[k] = $6; steps[k] = $7}
     END {for (k in n) printf "%.0f\t%.0f\t%d\t%s\t%s\n", run[k] / n[k], queue[k] / n[k], n[k], label[k] shared[k], steps[k]}' | sort -rn
 }
 
@@ -29,7 +32,7 @@ if [[ "${1:-}" == --self-test ]]; then
     jq -r --argjson run "{\"databaseId\": \"$end\", \"workflowName\": \"W\", \"workflowDatabaseId\": 7}" "$JOBS" << EOF
 {"jobs": [
   {"name": "failed", "conclusion": "failure", "created_at": "2026-01-01T00:00:00Z", "started_at": null, "completed_at": null, "steps": []},
-  {"name": "a\tb", "conclusion": "success", "created_at": "2026-01-01T00:00:00Z", "started_at": "2026-01-01T00:00:00Z", "completed_at": "2026-01-01T00:00:10Z", "steps": []},
+  {"name": "a\tb", "conclusion": "failure", "created_at": "2026-01-01T00:00:00Z", "started_at": null, "completed_at": null, "steps": []},
   {"name": "a\tb", "conclusion": "success", "created_at": "2026-01-01T00:00:00Z", "started_at": "2026-01-01T00:00:00Z", "completed_at": "2026-01-01T00:00:30Z", "steps": [
      {"name": "Say \"hi\"", "started_at": "2026-01-01T00:00:00Z", "completed_at": "2026-01-01T00:00:30Z"}]},
   {"name": "test", "conclusion": "success",
@@ -42,7 +45,7 @@ if [[ "${1:-}" == --self-test ]]; then
 EOF
   done | average)
   want=$'70\t5\t2\tW / test (7)\t50s "Tests" | 20s "Run npm ci" | 9s "Lint"
-20\t0\t4\tW / a\\tb (7) [several jobs in one run have this name; give each its own to tell them apart]\t30s "Say \\"hi\\""'
+30\t0\t2\tW / a\\tb (7) [several jobs in one run have this name; give each its own to tell them apart]\t30s "Say \\"hi\\""'
   [[ "$got" == "$want" ]] || { echo "self-test: FAIL: $got"; exit 1; }
   echo "self-test: PASS"; exit
 fi
