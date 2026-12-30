@@ -274,7 +274,8 @@ content_hash_check() {
 collect_skill() {
   local dir="$1" out="$2" f files n=0 GLOBIGNORE=""  # an inherited GLOBIGNORE would skip files
   [[ ! -L "$dir/references" ]] || { echo "ERROR: $dir/references is a symlink (fail-closed)" >&2; return 2; }
-  shopt -s dotglob  # a hidden file must not hide a pin
+  shopt -u failglob nocasematch nullglob  # the same rules whatever the caller's shell options are
+  shopt -s dotglob                        # a hidden file must not hide a pin
   files=("$dir/SKILL.md" "$dir"/references/*)
   shopt -u dotglob
   : > "$out" || return 2
