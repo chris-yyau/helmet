@@ -31,7 +31,7 @@ The template is only for a job that installs, runs one test suite and does nothi
 ```yaml
   test-shard:
     permissions: { contents: read }   # plus whatever the existing job has
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest            # the existing job's runner, services and env
     timeout-minutes: 15
     strategy:
       fail-fast: false

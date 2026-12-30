@@ -4,6 +4,7 @@ When this skill is invoked without a specific task (e.g., user runs `/helmet` or
 
 ### Repo Settings (via API)
 ```bash
+unset GH_REPO  # it would point gh at another repo than this checkout
 OWNER=$(gh repo view --json owner -q '.owner.login')
 REPO=$(gh repo view --json name -q '.name')
 
@@ -90,7 +91,7 @@ grep -nB 0 -A 5 'upload-artifact' .github/workflows/*.yml | grep -E 'retention-d
 | Checkov in security.yml | `grep -q 'checkov' .github/workflows/security.yml` | Found |
 | Zizmor in security.yml | `grep -q 'zizmor' .github/workflows/security.yml` | Found |
 | Trivy in security.yml | `grep -q 'trivy' .github/workflows/security.yml` | Found. Trivy in the compliance job is not enough: that job runs on pushes only |
-| Scanner gates in security.yml | `<plugin root>/scripts/check-fleet-scanner-invariants.sh "$OWNER/$REPO"` (plugin root = two folders above this skill's folder; needs PyYAML) | Exit 0: Semgrep, Checkov, Zizmor and Trivy start on PRs and fail on findings. It does not check the file list in the `changes` job, so read that yourself: it must match the repo's languages. It reads the file on the default branch. If this checkout's copy is different (`gh api "repos/$OWNER/$REPO/contents/.github/workflows/security.yml" -H "Accept: application/vnd.github.raw"` prints the one it read), the difference must not remove or weaken a scanner |
+| Scanner gates in security.yml | `<plugin root>/scripts/check-fleet-scanner-invariants.sh "$OWNER/$REPO"` (plugin root = two folders above this skill's folder; needs PyYAML) | Exit 0: Semgrep, Checkov, Zizmor and Trivy start on PRs and fail on findings. It does not check two things, so read them yourself: `pull_request` has no `types:`, `branches:` or `branches-ignore:` that leaves out normal PRs, and the file list in the `changes` job covers the repo's languages. It reads the file on the default branch. If this checkout's copy is different (`gh api "repos/$OWNER/$REPO/contents/.github/workflows/security.yml" -H "Accept: application/vnd.github.raw"` prints the one it read), the difference must not remove or weaken a scanner |
 | Reports summary job | `grep -q 'GITHUB_STEP_SUMMARY' .github/workflows/security.yml` | Found |
 | Artifact retention set | `grep -q 'retention-days' .github/workflows/scorecard.yml` | Found where upload-artifact is used |
 
