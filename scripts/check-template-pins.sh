@@ -272,6 +272,7 @@ content_hash_check() {
 # condition, which turns `set -e` off, so every step returns its own failure.
 collect_skill() {
   local dir="$1" out="$2" f indexed present
+  [[ -f "$dir/SKILL.md" && ! -L "$dir/SKILL.md" ]] || { echo "ERROR: $dir/SKILL.md is not a regular file (fail-closed)" >&2; return 2; }
   # One strict table format; any other line with a pipe in that section is an error.
   indexed=$(awk -F'|' '
     /^## / { active = ($0 == "## Where Each Section Is"); next }
@@ -469,6 +470,9 @@ EOF
   : > "$tdir/sk/references/x.md";                       expect_skill 2 "empty reference"
   printf '%s' "$(sed -n 1p "$tdir/skill.md")" > "$tdir/sk/references/x.md"
   expect_skill 0 "exact index"
+  mv "$tdir/sk/SKILL.md" "$tdir/index.md"; ln -s "$tdir/index.md" "$tdir/sk/SKILL.md"
+  expect_skill 2 "SKILL.md is a symlink"
+  rm "$tdir/sk/SKILL.md"; mv "$tdir/index.md" "$tdir/sk/SKILL.md"; expect_skill 0 "exact index again"
   extract "$tdir/all" > "$tdir/pins"
   if ! grep -q '^actions/checkout|9999' "$tdir/pins"; then echo "FAIL: reference pin not collected"; fail=1; fi
   printf '%s\n| Y | `gone.md` |\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "second row names a missing file"
