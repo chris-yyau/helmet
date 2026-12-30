@@ -83,30 +83,30 @@ The sections in this table are in `references/`. Read a file when you reach its 
 
 Do not retype these six workflows. `scripts/workflow-template.sh`, in this skill's folder, prints helmet's own live file with the few changes that another repo needs: `security.yml`, `pinact.yml`, `scorecard.yml`, `scheduled-cve-scan.yml`, `dependabot-auto-merge.yml` and `bypass-audit.yml`. In Shipping mode, never add `dependabot-auto-merge.yml`; `bypass-audit.yml` is optional there (see "Shipping Mode").
 
-Run this at the root of the target repo. Set the first two lines, and list only the files that you need:
+Run this at the root of the target repo. Set `T` and `R`, and list only the files that you need:
 
 ```bash
-(
-  set -eu
-  T="<this skill's folder>/scripts/workflow-template.sh"
-  R="<owner>/<repo>"
-  BRANCH=$(gh repo view "$R" --json defaultBranchRef -q .defaultBranchRef.name)
-  VISIBILITY=$(gh repo view "$R" --json visibility -q '.visibility | ascii_downcase')
-  mkdir -p .github/workflows
-  # Standard mode: also dependabot-auto-merge.yml and bypass-audit.yml.
-  for f in security.yml pinact.yml scorecard.yml scheduled-cve-scan.yml; do
-    out=".github/workflows/$f"
-    text=$(bash "$T" "$f" "$BRANCH" "$VISIBILITY")
-    if [ ! -e "$out" ] && [ ! -L "$out" ]; then
-      # ln refuses an existing file, and a stopped run leaves no partial workflow.
-      tmp=$(mktemp "$out.XXXXXX"); printf '%s\n' "$text" > "$tmp"; chmod 644 "$tmp"
-      ln "$tmp" "$out"; rm "$tmp"
-      echo "installed $f"; continue
-    fi
-    rc=0; printf '%s\n' "$text" | diff "$out" - || rc=$?  # never overwrites a file
-    case $rc in 0) echo "same      $f" ;; 1) echo "DIFFERS   $f" ;; *) exit "$rc" ;; esac
-  done
-)
+bash <<'EOF'
+set -eu
+T="<this skill's folder>/scripts/workflow-template.sh"
+R="<owner>/<repo>"
+BRANCH=$(gh api "repos/$R" --jq .default_branch)
+VISIBILITY=$(gh api "repos/$R" --jq .visibility)
+mkdir -p .github/workflows
+# Standard mode: also dependabot-auto-merge.yml and bypass-audit.yml.
+for f in security.yml pinact.yml scorecard.yml scheduled-cve-scan.yml; do
+  out=".github/workflows/$f"
+  text=$(bash "$T" "$f" "$BRANCH" "$VISIBILITY")
+  if [ ! -e "$out" ] && [ ! -L "$out" ]; then
+    # ln refuses an existing file, and a stopped run leaves no partial workflow.
+    tmp=$(mktemp "$out.XXXXXX"); printf '%s\n' "$text" > "$tmp"; chmod 644 "$tmp"
+    ln "$tmp" "$out"; rm "$tmp"
+    echo "installed $f"; continue
+  fi
+  rc=0; printf '%s\n' "$text" | diff "$out" - || rc=$?  # never overwrites a file
+  case $rc in 0) echo "same      $f" ;; 1) echo "DIFFERS   $f" ;; *) exit "$rc" ;; esac
+done
+EOF
 ```
 
 - It stops at the first error with a nonzero exit code. Fix the cause and run it again.
