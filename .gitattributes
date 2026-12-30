@@ -1,0 +1,2 @@
+# bash cannot run a script that was checked out with CRLF line ends.
+*.sh text eol=lf
