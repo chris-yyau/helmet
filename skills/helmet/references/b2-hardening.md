@@ -102,7 +102,7 @@ exit $status
 
 ### B3. Deploy Components
 
-Deploy in this order — each is independent:
+Deploy in this order — each is independent (A to Q are the `b3-*.md` files; the table in `SKILL.md` lists them):
 
 #### B3.0. Canonical Cache Policy (apply to every language template)
 

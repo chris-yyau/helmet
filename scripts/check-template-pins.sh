@@ -502,6 +502,7 @@ done
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 live_f="$work/live"; skill_f="$work/pins"; SKILL="$work/skill"
+: > "$live_f"; : > "$skill_f"  # `|| true` below would hide a failure to create them
 collect_skill "$SKILL_DIR" "$SKILL" || exit 2
 extract "${wf_files[@]}" > "$live_f" || true
 extract "$SKILL"         > "$skill_f" || true
