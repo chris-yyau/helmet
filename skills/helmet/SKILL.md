@@ -54,12 +54,11 @@ The sections in this table are in `references/`. Read a file when you reach its 
 
 | Section | File |
 |---|---|
-| Audit the current repo (the default when no task is given), B0 checks | `b0-audit.md` |
-| CI speed checks | `b0-speed.md` |
+| Audit the current repo (the default when no task is given), CI speed checks | `b0-audit.md` |
 | Common CI failures & fixes | `b-failures.md` |
 | Phase A: tests (A0 to A4) | `a-tests.md` |
-| Phase A: gold-standard template test (A3 B) | `a-gold-tests.md` |
-| Phase A: property-based test template (A3 C) | `a-property-tests.md` |
+| Phase A: gold-standard template test (A3 B, write it before A4) | `a-gold-tests.md` |
+| Phase A: property-based test template (A3 C, optional, before A4) | `a-property-tests.md` |
 | Phase B: overview, pipeline components, Shipping mode | `b-overview.md` |
 | B2 workflow hardening, B3 deploy components, B3.0 cache policy | `b2-hardening.md` |
 | A. Tests + coverage (Codecov) | `b3-a-codecov.md` |

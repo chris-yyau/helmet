@@ -265,22 +265,42 @@ content_hash_check() {
   return 1
 }
 
-# collect_skill SKILL_DIR OUT — concatenate every skill doc into OUT. Fail-closed on an
-# unreadable or empty file, no references at all, or a reference that the docs name (`b0-audit.md`)
-# but that is missing or empty: a partial read certifies nothing. Callers use it in a condition,
-# which turns `set -e` off, so every step returns its own failure.
+# collect_skill SKILL_DIR OUT — concatenate every skill doc into OUT. Fail-closed: every row of
+# the index table in SKILL.md must parse, the rows must list exactly the files in references/,
+# a file that any doc names in backticks must be one of them, and each must be readable and not
+# empty. Callers use it in a condition, which turns `set -e` off, so every step returns its own
+# failure.
 collect_skill() {
-  local dir="$1" out="$2" f named
+  local dir="$1" out="$2" f indexed present named
+  # One strict row format; anything else with a pipe in that section is an error.
+  indexed=$(awk -F'|' '
+    /^## / { active = ($0 == "## Where Each Section Is"); next }
+    active && /\|/ {
+      n++
+      if (n == 1 && $0 == "| Section | File |") next
+      if (n == 2 && $0 == "|---|---|") next
+      if (n < 3 || NF != 4 || $1 != "" || $2 !~ /[^[:space:]]/ || $3 !~ /^ `[a-z0-9-]+\.md` $/ || $4 != "") exit 1
+      print substr($3, 3, length($3) - 4)
+    }
+    END { if (n < 3) exit 1 }' "$dir/SKILL.md") || { echo "ERROR: cannot read the index table in $dir/SKILL.md (fail-closed)" >&2; return 2; }
+  indexed=$(sort <<< "$indexed") || return 2
+  present=$(cd "$dir/references" && find . -name '*.md' | sed 's@^\./@@' | sort) || return 2
+  if [[ -z "$indexed" || "$indexed" != "$present" ]]; then
+    echo "ERROR: the index table in SKILL.md and the files in references/ differ (fail-closed):" >&2
+    diff <(echo "$indexed") <(echo "$present") >&2
+    return 2
+  fi
   : > "$out" || return 2
-  for f in "$dir/SKILL.md" "$dir"/references/*.md; do
-    # The newline keeps a file without a final one from swallowing the next file's first line.
-    if ! { [[ -s "$f" ]] && cat "$f" && echo; } >> "$out"; then echo "ERROR: cannot read $f, or it is empty — refusing to certify parity (fail-closed)" >&2; return 2; fi
-  done
-  # sed always exits 0 on readable input, so no match is an empty list, not an error.
-  # shellcheck disable=SC2016  # literal backticks
-  named=$(tr '`' '\n' < "$out" | sed -nE 's#^(references/)?([a-d][0-9]?[a-z]?-[a-z0-9-]+\.md)$#\2#p' | sort -u) || return 2
   while IFS= read -r f; do
-    if [[ -n "$f" && ! -s "$dir/references/$f" ]]; then echo "ERROR: the skill names references/$f, which is missing or empty" >&2; return 2; fi
+    # The newline keeps a file without a final one from swallowing the next file's first line.
+    if ! { [[ -s "$dir/$f" ]] && cat "$dir/$f" && echo; } >> "$out"; then echo "ERROR: cannot read $f, or it is empty (fail-closed)" >&2; return 2; fi
+  done <<< "SKILL.md
+references/${indexed//$'\n'/$'\n'references/}"
+  # shellcheck disable=SC2016  # literal backticks; grep exits 1 on no match
+  named=$(grep -oE '`(\./)?(references/[^`]+|[a-z0-9_.-]+)\.md`' "$out") || [[ $? -eq 1 ]] || return 2
+  while IFS= read -r f; do
+    f=${f//\`/}; f=${f#./}; f=${f#references/}
+    if [[ -n "$f" ]] && ! grep -qxF -- "$f" <<< "$indexed"; then echo "ERROR: a doc names $f, which is not in references/ (fail-closed)" >&2; return 2; fi
   done <<< "$named"
 }
 
@@ -443,29 +463,33 @@ EOF
   sed -E "s@- run: zizmor --min-severity high --min-confidence high .github/workflows/@- run: ${ZIZMOR_SENTINEL}@" "$bs" > "$chd/m_planted"
   if [[ "$(chk "$bl" "$chd/m_planted")" != "2" ]]; then echo "FAIL: planted literal sentinel not fail-closed"; fail=1; fi
 
-  # pins in references/ are collected, not just SKILL.md; no references → fail-closed.
-  mkdir -p "$tdir/sk/references"; echo x > "$tdir/sk/SKILL.md"
-  if collect_skill "$tdir/sk" "$tdir/all" 2>/dev/null; then echo "FAIL: missing references not fail-closed"; fail=1; fi
-  cp "$tdir/skill.md" "$tdir/sk/references/x.md"
-  : > "$tdir/sk/SKILL.md"
-  if collect_skill "$tdir/sk" "$tdir/all" 2>/dev/null; then echo "FAIL: empty SKILL.md not fail-closed"; fail=1; fi
-  printf 'no final newline' > "$tdir/sk/SKILL.md"
+  # pins in references/ are collected, not just SKILL.md; anything but an exact index → exit 2.
+  mkdir -p "$tdir/sk/references"
+  # shellcheck disable=SC2016  # literal backticks
+  row=$'## Where Each Section Is\n\n| Section | File |\n|---|---|\n| X | `x.md` |'
+  expect_skill() { local got=0; collect_skill "$tdir/sk" "$tdir/all" 2>/dev/null || got=$?; if [[ "$got" -ne "$1" ]]; then echo "FAIL: $2 (exit $got, expected $1)"; fail=1; fi; }
+  echo "$row" > "$tdir/sk/SKILL.md";                    expect_skill 2 "indexed reference missing"
+  : > "$tdir/sk/references/x.md";                       expect_skill 2 "empty reference"
   printf '%s' "$(sed -n 1p "$tdir/skill.md")" > "$tdir/sk/references/x.md"
-  collect_skill "$tdir/sk" "$tdir/all"
+  expect_skill 0 "exact index"
   extract "$tdir/all" > "$tdir/pins"
   if ! grep -q '^actions/checkout|9999' "$tdir/pins"; then echo "FAIL: reference pin not collected"; fail=1; fi
-
-  # a named reference that is missing or empty, or a failed read before a good one → exit 2.
-  # shellcheck disable=SC2016  # literal backticks
-  printf 'Read `references/b0-gone.md`.\n' > "$tdir/sk/SKILL.md"
-  rc4=0; collect_skill "$tdir/sk" "$tdir/all" 2>/dev/null || rc4=$?
-  if [[ "$rc4" -ne 2 ]]; then echo "FAIL: missing named reference not fail-closed ($rc4)"; fail=1; fi
-  : > "$tdir/sk/references/b0-gone.md"
-  rc6=0; collect_skill "$tdir/sk" "$tdir/all" 2>/dev/null || rc6=$?
-  if [[ "$rc6" -ne 2 ]]; then echo "FAIL: empty named reference not fail-closed ($rc6)"; fail=1; fi
-  echo x > "$tdir/sk/SKILL.md"; rm "$tdir/sk/references/b0-gone.md"; mkdir "$tdir/sk/references/a.md"
-  rc5=0; collect_skill "$tdir/sk" "$tdir/all" 2>/dev/null || rc5=$?
-  if [[ "$rc5" -ne 2 ]]; then echo "FAIL: failed read not fail-closed ($rc5)"; fail=1; fi
+  printf '%s\n| Y | `gone.md` |\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "second row names a missing file"
+  printf '%s\n| Y | gone |\n' "$row" > "$tdir/sk/SKILL.md";      expect_skill 2 "row that does not parse"
+  echo "$row  " > "$tdir/sk/SKILL.md";                expect_skill 2 "row with trailing spaces"
+  printf '%s\n\nRead `references/sub/gone.md`.\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "text names a missing nested file"
+  printf '%s\n\nRead `./gone.md`.\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "text names a missing file with ./"
+  printf '%s\n| Y | gone.md and `x.md` |\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "row with two names"
+  printf '%s\n\nRead `references/gone_part.md`.\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "text names a missing file with an underscore"
+  printf '%s\nY | `gone.md` |\n' "$row" > "$tdir/sk/SKILL.md";  expect_skill 2 "row without a leading pipe names a missing file"
+  printf '%s\n\nRead `references/gone.md`.\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "text names a missing file with another kind of name"
+  printf '%s\n\nRead `references/b0-gone.md`.\n' "$row" > "$tdir/sk/SKILL.md"; expect_skill 2 "text names a missing file"
+  echo "$row" > "$tdir/sk/SKILL.md"
+  echo y > "$tdir/sk/references/y.md";                  expect_skill 2 "reference missing from the index"
+  rm "$tdir/sk/references/y.md"; echo x > "$tdir/sk/SKILL.md"; expect_skill 2 "no index"
+  echo "$row" > "$tdir/sk/SKILL.md"; rm "$tdir/sk/references/x.md"; mkdir "$tdir/sk/references/x.md"
+  expect_skill 2 "unreadable reference"
+  rmdir "$tdir/sk/references/x.md" "$tdir/sk/references"; expect_skill 2 "no references directory"
 
   rm -f "$lf" "$sf"
   if [[ "$fail" -eq 0 ]]; then echo "self-test: PASS"; exit 0; else echo "self-test: FAIL"; exit 1; fi

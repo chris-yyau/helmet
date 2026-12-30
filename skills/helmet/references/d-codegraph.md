@@ -19,7 +19,7 @@ Phase D NEVER blocks the helmet run. If any precondition fails, print a single `
 | Check | How | If fails |
 |-------|-----|----------|
 | `codegraph` CLI on PATH | `command -v codegraph >/dev/null 2>&1` | Print install hint (below), emit `[d] Skipped — codegraph CLI not installed`, exit Phase D |
-| Supported language detected | Detect codegraph-supported languages directly using the same signals as [A1a Language Detection](a-tests.md#a1a-language-detection) (config files first, file extensions as fallback) — proceed if any of TypeScript/JavaScript, Python, Go, Rust, Swift, Java, Kotlin, C#, C, C++, Dart, Ruby, Scala, Vue, Svelte, Liquid, Lua, Luau, PHP, Pascal/Delphi is present. When Phase D is chained after Phase A in the same helmet run, reuse Phase A's detection result to avoid double work | Emit `[d] Skipped — no codegraph-supported language detected`, exit Phase D |
+| Supported language detected | Detect codegraph-supported languages directly using the same signals as A1a Language Detection (`a-tests.md`) (config files first, file extensions as fallback) — proceed if any of TypeScript/JavaScript, Python, Go, Rust, Swift, Java, Kotlin, C#, C, C++, Dart, Ruby, Scala, Vue, Svelte, Liquid, Lua, Luau, PHP, Pascal/Delphi is present. When Phase D is chained after Phase A in the same helmet run, reuse Phase A's detection result to avoid double work | Emit `[d] Skipped — no codegraph-supported language detected`, exit Phase D |
 | Repo is a git repo OR has source files | `git rev-parse --show-toplevel` succeeds OR Phase A counted source files | Emit `[d] Skipped — no source code to index`, exit Phase D |
 
 **Install hint (shown only when the CLI is missing):**
