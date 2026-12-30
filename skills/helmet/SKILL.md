@@ -81,16 +81,17 @@ The sections in this table are in `references/`. Read a file when you reach its 
 
 ## Install a Workflow
 
-Do not retype these six workflows. `scripts/workflow-template.sh`, in this skill's folder, prints helmet's own live file: `security.yml`, `pinact.yml`, `scorecard.yml`, `scheduled-cve-scan.yml`, `dependabot-auto-merge.yml` and `bypass-audit.yml`. In Shipping mode, never add `dependabot-auto-merge.yml`; `bypass-audit.yml` is optional there (see "Shipping Mode").
+Do not retype these six workflows. Copy helmet's own live file from `.github/workflows/` at the root of this plugin (`../../.github/workflows/` from this skill's folder): `security.yml`, `pinact.yml`, `scorecard.yml`, `scheduled-cve-scan.yml`, `dependabot-auto-merge.yml` and `bypass-audit.yml`. If that folder is not there, the plugin is not fully installed: stop and tell the user. In Shipping mode, never add `dependabot-auto-merge.yml`; `bypass-audit.yml` is optional there (see "Shipping Mode").
 
-```bash
-bash "<this skill's folder>/scripts/workflow-template.sh" security.yml
-```
+If a file with that name is already in the target repo, do not overwrite it: compare the two and keep the repo's own changes. If that path, `.github` or `.github/workflows` is a symlink, stop and ask the user.
 
-- Write the output to a temporary file first, and use it only if the script exits 0. Then save it as `.github/workflows/<the same name>` in the target repo. If a file is already there, do not overwrite it: compare the two and keep the repo's own changes. If that path, `.github` or `.github/workflows` is a symlink, stop and ask the user.
-- **The default branch is not `main`:** in `security.yml`, `pinact.yml` and `bypass-audit.yml`, change `branches: [main]` to the branch name in quotes, for example `branches: ['release/2.x']`. In `bypass-audit.yml`, also change `.base.ref == "main"` and the messages that name `main`. If the branch name has characters other than letters, digits, `/`, `.`, `_` and `-`, stop and ask the user: `+`, `!` and quotes mean something else in these places.
-- **The repo is public:** `scorecard.yml` comes with `publish_results: false`. See J before you change it.
-- `security.yml` also needs `.github/scripts/check-pinned-uses.sh` (see B2, in `b2-hardening.md`).
+Some lines are only right for helmet itself. Change them in the copy. If the text to change is not in the file, stop and tell the user: this table is out of date.
+
+| File | Change |
+|---|---|
+| `security.yml` | `zizmor --config .zizmor.yml .github/workflows/` to `zizmor --min-severity high --min-confidence high .github/workflows/`. The config file lists exceptions for helmet's own files. The job also needs `.github/scripts/check-pinned-uses.sh` (see B2, in `b2-hardening.md`). |
+| `scorecard.yml` | `publish_results: true` to `publish_results: false`. `true` sends the results to a public database; the owner of a public repo decides that (see J). |
+| `security.yml`, `pinact.yml`, `bypass-audit.yml`, only when the default branch is not `main` | `branches: [main]` to the branch name in quotes, for example `branches: ['release/2.x']`. In `bypass-audit.yml`, also `.base.ref == "main"` and the messages that name `main`. If the name has characters other than letters, digits, `/`, `.`, `_` and `-`, stop and ask the user: `+`, `!` and quotes mean something else in these places. |
 
 ---
 
