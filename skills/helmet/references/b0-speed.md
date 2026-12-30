@@ -32,7 +32,7 @@ The template is only for a job that installs, runs one test suite and does nothi
   test-shard:
     permissions: { contents: read }   # plus whatever the existing job has
     runs-on: ubuntu-latest            # the existing job's runner, defaults, services and env
-    timeout-minutes: 15
+    timeout-minutes: 15               # the existing job's, until you have measured the shards
     strategy:
       fail-fast: false
       matrix: { shard: [1, 2, 3, 4] }
@@ -55,8 +55,8 @@ The template is only for a job that installs, runs one test suite and does nothi
         run: |
           test "$SHARDS" = success
           shards=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
-            --jq '.jobs[] | "\(.name) \(.conclusion)"' | grep -E '^test-shard \([0-9]+\) ' | sort -V)
-          test "$shards" = "$(printf 'test-shard (%s) success\n' 1 2 3 4)"   # the same list as in the matrix
+            --jq '.jobs[] | select(.name | test("^test-shard \\([0-9]+\\)$")) | "\(.name) \(.conclusion)"' | sort -V)
+          test "$shards" = "$(printf 'test-shard (%s) success\n' 1 2 3 4)"   # the numbers in the matrix
         shell: bash
         working-directory: .   # this job has no checkout, so a workflow default folder does not exist
         env: { SHARDS: "${{ needs.test-shard.result }}", GH_TOKEN: "${{ github.token }}" }

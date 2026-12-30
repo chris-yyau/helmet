@@ -12,11 +12,10 @@ unset GH_REPO  # it would choose another repo than this checkout
 # shellcheck disable=SC2016  # jq program: its variables are not for the shell
 export JOBS='def secs(a; b): (b | fromdate) - (a | fromdate);
   .jobs[] | select(.conclusion == "success")  # cancelled/failed jobs end early and skew averages
-  | [$run.workflowName, .name, $run.workflowDatabaseId,  # with the id: two files can share a name
-     secs(.created_at; .started_at), secs(.created_at; .completed_at),
-     ([.steps[] | select(.started_at and .completed_at) | {name, s: secs(.started_at; .completed_at)}]
-      | sort_by(-.s)[:3] | map("\(.s)s \(.name | @json)") | join(" | "))]
-  | @tsv'
+  | ([$run.workflowName, .name, $run.workflowDatabaseId,  # with the id: two files can share a name
+      secs(.created_at; .started_at), secs(.created_at; .completed_at)] | @tsv) + "\t" +
+    ([.steps[] | select(.started_at and .completed_at) | {name, s: secs(.started_at; .completed_at)}]
+      | sort_by(-.s)[:3] | map("\(.s)s \(.name | @json)") | join(" | "))'
 
 average() {
   awk -F'\t' '

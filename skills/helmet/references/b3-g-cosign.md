@@ -1,6 +1,6 @@
 #### G. Release with Cosign (forge only)
 
-For repos that produce binaries, add `.github/workflows/release-build.yml`, triggered by `release: types: [published]`. semantic-release in `release.yml` creates that release (see I). In this setup, give semantic-release a GitHub App token (or a PAT) that can write contents: GitHub starts no workflow for a release that was created with the default `GITHUB_TOKEN`.
+For repos that produce binaries, add `.github/workflows/release-build.yml`, triggered by `release: types: [published]`. semantic-release in `release.yml` creates that release (see I). In this setup, give semantic-release a GitHub App token (or a PAT) with the permissions of the `release` job in I: GitHub starts no workflow for a release that was created with the default `GITHUB_TOKEN`.
 
 ```yaml
 # Triggers on: a published GitHub Release
