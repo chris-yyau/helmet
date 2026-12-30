@@ -1,3 +1,10 @@
+# [1.30.0](https://github.com/chris-yyau/helmet/compare/v1.29.0...v1.30.0) (2026-12-30)
+
+
+### Features
+
+* **helmet:** split SKILL.md into an index and reference files ([#103](https://github.com/chris-yyau/helmet/issues/103)) ([81eda60](https://github.com/chris-yyau/helmet/commit/81eda60888d15b4f1015efcdfb1d04b76875c541))
+
 # [1.29.0](https://github.com/chris-yyau/helmet/compare/v1.28.0...v1.29.0) (2026-11-06)
 
 
