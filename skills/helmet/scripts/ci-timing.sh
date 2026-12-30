@@ -8,14 +8,14 @@
 #   SINCE limits to runs created at or after it (use for the "after" pass).
 # queue = created → runner picked it up; total = queue + all steps.
 set -euo pipefail
-unset GH_REPO  # it would point gh at another repo than this checkout
+unset GH_REPO  # it would choose another repo than this checkout
 # shellcheck disable=SC2016  # jq program: its variables are not for the shell
 export JOBS='def secs(a; b): (b | fromdate) - (a | fromdate);
   .jobs[] | select(.conclusion == "success")  # cancelled/failed jobs end early and skew averages
   | [$run.workflowName, .name, $run.workflowDatabaseId,  # with the id: two files can share a name
      secs(.created_at; .started_at), secs(.created_at; .completed_at),
      ([.steps[] | select(.started_at and .completed_at) | {name, s: secs(.started_at; .completed_at)}]
-      | sort_by(-.s)[:3] | map("\(.name): \(.s)") | join(", "))]
+      | sort_by(-.s)[:3] | map("\(.s)s \(.name)") | join(" | "))]
   | @tsv'
 
 average() {
@@ -39,13 +39,14 @@ if [[ "${1:-}" == --self-test ]]; then
      {"name": "Tests",      "started_at": "2026-01-01T00:00:35Z", "completed_at": "2026-01-01T00:01:${end}Z"}]}]}
 EOF
   done | average)
-  [[ "$got" == $'75\t5\t2\tW / test (7)\tTests: 50, Run npm ci: 20, Lint: 9' ]] || { echo "self-test: FAIL: $got"; exit 1; }
+  [[ "$got" == $'75\t5\t2\tW / test (7)\t50s Tests | 20s Run npm ci | 9s Lint' ]] || { echo "self-test: FAIL: $got"; exit 1; }
   echo "self-test: PASS"; exit
 fi
 
 OUT=$(mktemp -d); export OUT
 trap 'rm -rf "$OUT"' EXIT
 
+repo=$(gh api "repos/{owner}/{repo}" --jq .full_name)  # printed, because in a fork `gh repo set-default` chooses
 runs=$(gh run list -L 50 --status completed ${SINCE:+--created ">=$SINCE"} \
   --json databaseId,workflowDatabaseId,workflowName --jq '.[] | @json')
 [[ -n "$runs" ]] || { echo "no completed runs found" >&2; exit 1; }
@@ -58,4 +59,4 @@ printf '%s\n' "$runs" | tr '\n' '\0' | xargs -0 -P 10 -n 1 bash -c 'set -o pipef
 
 table=$(cat "$OUT"/* | average)
 [[ -n "$table" ]] || { echo "no successful jobs in the last 50 runs, so there is no baseline" >&2; exit 1; }
-printf 'total\tqueue\truns\tworkflow / job (workflow id)\tthree slowest steps of its slowest run without queue\n%s\n' "$table"
+printf 'repo: %s\ntotal\tqueue\truns\tworkflow / job (workflow id)\tthree slowest steps of its slowest run without queue\n%s\n' "$repo" "$table"

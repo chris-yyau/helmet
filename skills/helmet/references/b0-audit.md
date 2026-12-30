@@ -4,9 +4,10 @@ When this skill is invoked without a specific task (e.g., user runs `/helmet` or
 
 ### Repo Settings (via API)
 ```bash
-unset GH_REPO  # it would point gh at another repo than this checkout
+unset GH_REPO  # it would choose another repo than this checkout
 OWNER=$(gh repo view --json owner -q '.owner.login')
 REPO=$(gh repo view --json name -q '.name')
+echo "auditing $OWNER/$REPO"  # in a fork, `gh repo set-default` chooses: stop if this is the wrong repo
 
 # Repo settings
 gh api "repos/$OWNER/$REPO" --jq '{
