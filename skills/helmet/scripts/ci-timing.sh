@@ -1,39 +1,44 @@
 #!/usr/bin/env bash
 # ci-timing.sh — per-job averages (seconds) over the last 50 completed runs of the
-# current repo, slowest job first.
+# current repo, slowest job first, with the three slowest steps of each job's slowest run.
 #
 # USAGE: [SINCE=<ISO timestamp>] ci-timing.sh
 #        ci-timing.sh --self-test
 #   SINCE limits to runs created at or after it (use for the "after" pass).
-# queue = created → runner picked it up; prep = runner setup/teardown, harden-runner,
-# checkout, toolchain + dependency install steps; run = everything else (the checks);
-# total = queue + prep + run. Prep is told from run by a step's name, so read it as an estimate:
-# every name with "install" in it counts as prep, and so does "Run npm ci && npm test".
+# queue = created → runner picked it up; total = queue + all steps.
 set -euo pipefail
 unset GH_REPO  # it would point gh at another repo than this checkout
-export PREP='^(Set up |Complete job|Pre |Post |Harden|Run step-security/harden-runner|Run actions/checkout|Run actions/setup-|Run dtolnay/|Run Swatinem/|Run taiki-e/|Run (npm (ci|i)|pnpm i|uv sync|go mod download|cargo fetch)( |$)|Run yarn$)|[Ii]nstall'
-# shellcheck disable=SC2016  # jq program: $run, $q, $t and $p are jq variables
-export JOBS='.jobs[] | select(.conclusion == "success")  # cancelled/failed jobs end early and skew averages
-  | ((.started_at|fromdate) - (.created_at|fromdate)) as $q
-  | ((.completed_at|fromdate) - (.started_at|fromdate)) as $t
-  | ([.steps[] | select((.name|test($re)) and .completed_at)
-      | (.completed_at|fromdate) - (.started_at|fromdate)] | add // 0) as $p
-  | [$run.workflowName, .name, $run.workflowDatabaseId, $q, $p, ($t - $p), ($q + $t)] | @tsv'
+# shellcheck disable=SC2016  # jq program: its variables are not for the shell
+export JOBS='def secs(a; b): (b | fromdate) - (a | fromdate);
+  .jobs[] | select(.conclusion == "success")  # cancelled/failed jobs end early and skew averages
+  | [$run.workflowName, .name, $run.workflowDatabaseId,  # with the id: two files can share a name
+     secs(.created_at; .started_at), secs(.created_at; .completed_at),
+     ([.steps[] | select(.started_at and .completed_at) | {name, s: secs(.started_at; .completed_at)}]
+      | sort_by(-.s)[:3] | map("\(.name): \(.s)") | join(", "))]
+  | @tsv'
+
+average() {
+  awk -F'\t' '
+    {k = $1 FS $2 FS $3; label[k] = $1 " / " $2 " (" $3 ")"; n[k]++; queue[k] += $4; total[k] += $5; work = $5 - $4}
+    n[k] == 1 || work > most[k] {most[k] = work; steps[k] = $6}
+    END {for (k in n) printf "%.0f\t%.0f\t%d\t%s\t%s\n", total[k] / n[k], queue[k] / n[k], n[k], label[k], steps[k]}' | sort -rn
+}
 
 if [[ "${1:-}" == --self-test ]]; then
-  got=$(jq -r --arg re "$PREP" --argjson run '{"workflowName": "W", "workflowDatabaseId": 7}' "$JOBS" << 'EOF'
+  got=$(for end in 25 05; do  # two runs, of 85 and 65 seconds
+    jq -r --argjson run '{"workflowName": "W", "workflowDatabaseId": 7}' "$JOBS" << EOF
 {"jobs": [
   {"name": "failed", "conclusion": "failure", "created_at": "2026-01-01T00:00:00Z", "started_at": null, "completed_at": null, "steps": []},
   {"name": "test", "conclusion": "success",
-   "created_at": "2026-01-01T00:00:00Z", "started_at": "2026-01-01T00:00:05Z", "completed_at": "2026-01-01T00:01:05Z", "steps": [
-     {"name": "Set up job",   "started_at": "2026-01-01T00:00:05Z", "completed_at": "2026-01-01T00:00:15Z"},
-     {"name": "Run npm ci",   "started_at": "2026-01-01T00:00:15Z", "completed_at": "2026-01-01T00:00:35Z"},
-     {"name": "Skipped step", "started_at": null, "completed_at": null},
-     {"name": "Run npm test", "started_at": "2026-01-01T00:00:35Z", "completed_at": "2026-01-01T00:01:05Z"}]}]}
+   "created_at": "2026-01-01T00:00:00Z", "started_at": "2026-01-01T00:00:05Z", "completed_at": "2026-01-01T00:01:${end}Z", "steps": [
+     {"name": "Set up job", "started_at": "2026-01-01T00:00:05Z", "completed_at": "2026-01-01T00:00:06Z"},
+     {"name": "Lint",       "started_at": "2026-01-01T00:00:06Z", "completed_at": "2026-01-01T00:00:15Z"},
+     {"name": "Run npm ci", "started_at": "2026-01-01T00:00:15Z", "completed_at": "2026-01-01T00:00:35Z"},
+     {"name": "Not run",    "started_at": null, "completed_at": null},
+     {"name": "Tests",      "started_at": "2026-01-01T00:00:35Z", "completed_at": "2026-01-01T00:01:${end}Z"}]}]}
 EOF
-  )
-  # queue 5, prep 10 + 20, run 30, total 65; the failed job is left out
-  [[ "$got" == $'W\ttest\t7\t5\t30\t30\t65' ]] || { echo "self-test: FAIL: $got"; exit 1; }
+  done | average)
+  [[ "$got" == $'75\t5\t2\tW / test (7)\tTests: 50, Run npm ci: 20, Lint: 9' ]] || { echo "self-test: FAIL: $got"; exit 1; }
   echo "self-test: PASS"; exit
 fi
 
@@ -48,11 +53,8 @@ runs=$(gh run list -L 50 --status completed ${SINCE:+--created ">=$SINCE"} \
 printf '%s\n' "$runs" | tr '\n' '\0' | xargs -0 -P 10 -n 1 bash -c 'set -o pipefail
   id=$(jq -r .databaseId <<< "$1") || exit 1
   gh api --paginate "repos/{owner}/{repo}/actions/runs/$id/jobs?per_page=100" |
-    jq -r --arg re "$PREP" --argjson run "$1" "$JOBS" > "$OUT/$id"' _
+    jq -r --argjson run "$1" "$JOBS" > "$OUT/$id"' _
 
-rows=0; for f in "$OUT"/*; do if [[ -s "$f" ]]; then rows=1; fi; done
-[[ "$rows" == 1 ]] || { echo "no successful jobs in the last 50 runs, so there is no baseline" >&2; exit 1; }
-printf '%-48s\t%4s\t%6s\t%6s\t%6s\t%6s\t%s\n' workflow/job n queue prep run total workflow-id
-cat "$OUT"/* | awk -F'\t' '{k=$1 FS $2 FS $3; n[k]++; q[k]+=$4; p[k]+=$5; r[k]+=$6; t[k]+=$7}  # by id: two files can share a name
-  END {for (k in n) {split(k,s,FS); printf "%-48s\t%4d\t%6.0f\t%6.0f\t%6.0f\t%6.0f\t%s\n",s[1] " / " s[2],n[k],q[k]/n[k],p[k]/n[k],r[k]/n[k],t[k]/n[k],s[3]}}' |
-  sort -t$'\t' -k6,6nr
+table=$(cat "$OUT"/* | average)
+[[ -n "$table" ]] || { echo "no successful jobs in the last 50 runs, so there is no baseline" >&2; exit 1; }
+printf 'total\tqueue\truns\tworkflow / job (workflow id)\tthree slowest steps of its slowest run\n%s\n' "$table"

@@ -2,14 +2,14 @@
 
 Speed work never drops a required check or weakens a gate. Find where the time goes before changing anything — on small repos most of a job is runner setup, not the checks themselves.
 
-**1. Baseline.** Split every job of the last 50 runs into queue / prep / run:
+**1. Baseline.** For every job of the last 50 runs, list the average total and queue time, and the three slowest steps of its slowest run:
 
 ```bash
 "$SKILL/scripts/ci-timing.sh"               # run from the target repo; SKILL = this skill's base directory
 SINCE="2026-01-31T12:00:00Z" "$SKILL/scripts/ci-timing.sh"   # the "after" pass: use the merge time
 ```
 
-High `queue` → runner contention (macOS limit, too many parallel jobs). High `prep` → caching or tool installs. High `run` → the checks themselves (shard, dedupe). Save the output; it is the "before" column. It averages successful jobs only, so look separately at a job that is missing from it (it may always fail or be cancelled), and open one run of the slowest job to confirm its split: `prep` is told from step names.
+High queue → runner contention (macOS limit, too many parallel jobs). Slow install or setup steps → caching or prebuilt tools. Slow checks → shard or dedupe. Save the output; it is the "before" column. It averages successful jobs only, so look separately at a job that is missing from it (it may always fail or be cancelled).
 
 | Check | How to verify | Fix |
 |-------|--------------|-----|
@@ -18,7 +18,7 @@ High `queue` → runner contention (macOS limit, too many parallel jobs). High `
 | setup-* caches on, nothing useless cached | Cache rows in `b0-audit.md` + B3.0 in `b2-hardening.md` | `cache:` input / `Swatinem/rust-cache`; don't cache what the job never reads (the 10 GB per-repo budget is LRU-evicted) |
 | Tools are prebuilt, not compiled in CI | `grep -rn --include='*.yml' --include='*.yaml' -e 'go install' -e 'cargo install' .github/workflows` returns nothing | `taiki-e/install-action`, a pinned release binary, or the tool's setup action |
 | `needs:` only where data or ordering is required | For each `needs: X`, the job reads `needs.X.outputs`/`needs.X.result`, downloads X's artifact, or is a deliberate gate (release after tests, scanner after `changes`) | Delete the edge so the jobs run in parallel |
-| Longest suite split across runners | The slowest `run` job in the baseline is under ~2× the next one | `strategy.matrix` shard (`--shard i/n` for jest/vitest/playwright, `pytest-split`, `go test` by package). See **Sharding a required check** |
+| Longest suite split across runners | The slowest test step in the baseline is under ~2× the next slowest step | `strategy.matrix` shard (`--shard i/n` for jest/vitest/playwright, `pytest-split`, `go test` by package). See **Sharding a required check** |
 | macOS only where macOS is needed | `grep -rn --include='*.yml' --include='*.yaml' 'macos' .github/workflows` → each hit builds/tests Apple targets | Format, lint, typecheck and dependency audit move to `ubuntu-latest`. Free accounts get 5 concurrent macOS jobs shared by every workflow (10× minute cost) |
 | Each commit runs once | In a workflow that also has `pull_request`, `push:` lists only long-lived branches (the default one, and release or maintenance branches that need their own runs); `on: [push, pull_request]` runs everything twice per PR commit | Limit `push` to those branches, after checking that no deploy or release reads the feature-branch or tag runs, and that `pull_request` (its branches, paths and types) still runs everything that loses its push run |
 | No duplicated work | The same lint/test/scan does not run in two jobs or workflows; a job only restores caches and toolchains it uses (a frontend-only job doesn't pull the Rust cache) | Keep one owner per check |
@@ -31,13 +31,14 @@ The template is only for a job that installs, runs one test suite and does nothi
 ```yaml
   test-shard:
     permissions: { contents: read }   # plus whatever the existing job has
-    runs-on: ubuntu-latest            # the existing job's runner, services and env
+    runs-on: ubuntu-latest            # the existing job's runner, defaults, services and env
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix: { shard: [1, 2, 3, 4] }
     steps:
       # ... the existing test job's harden-runner, checkout, toolchain and install steps ...
+      # the existing test command and its working directory, plus the shard flag:
       - run: npm test -- "--shard=$SHARD/$TOTAL"
         shell: bash
         env: { SHARD: "${{ matrix.shard }}", TOTAL: "${{ strategy.job-total }}" }
@@ -62,7 +63,7 @@ With a path filter job (`filter`, output `code`; also in `advisory`), the shards
 
 - **Use the whole runner first.** Playwright and some others default to one worker on a 2-core runner. Measure two workers on two threads before adding shards: a worker is free, a shard repeats setup.
 - **Pick the count from measured time.** The slowest piece that the runner cannot split is the floor (a test file; with Playwright's `fullyParallel`, one test or serial group). Add a shard only while the measured time still falls by more than the extra setup is worth.
-- **Runners assign shards before runtime skips.** A spec that skips itself on two of three browsers puts all its real work in one shard. Run such specs in their own invocation, with the browser on the command line (`--project=chromium`), and keep every browser for the other specs. Compare `--list` before and after: only the tests that skipped themselves may be gone.
+- **Runners assign shards before runtime skips.** A spec that skips itself on two of three browsers puts all its real work in one shard. Run such specs in their own invocation, with the browser on the command line (`--project=chromium`), and keep every browser for the other specs. Take a test away from a browser only when its code skips it there by browser name, and compare `--list` before and after.
 - **Path-filter in a job before the matrix**, not inside each shard, or a docs-only PR boots every shard to do nothing.
 - **Re-measure when the suite grows.** Shards sized for today's suite are slow again after it doubles.
 - **Private repos pay per shard.** Each one repeats setup and rounds up to a minute. Read the next section before adding shards there.
@@ -83,4 +84,4 @@ Cut in this order; the first two cost nothing:
 2. **Jobs that boot to do nothing.** Filter in one job, before the matrix.
 3. **Setup repeated per shard.** `shards × setup` is the price of the speed. Compare it with what 1 and 2 save.
 
-**2. After.** Merge the changes, let at least ~5 runs of each workflow complete, then re-run the script with `SINCE` set to the merge time so pre-change runs don't dilute the averages. Present a before/after table per workflow/job (queue / prep / run / total) and iterate on whichever column is still largest.
+**2. After.** Merge the changes, let at least ~5 runs of each workflow complete, then re-run the script with `SINCE` set to the merge time so pre-change runs don't dilute the averages. Present a before/after table per workflow/job (queue, total, slowest steps) and go on with whatever is still slowest.

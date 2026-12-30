@@ -123,7 +123,7 @@ Show a summary table:
 | SHA pin script | ✅/❌ | |
 | Harden-Runner (all ubuntu jobs) | ✅/❌ | |
 | Workflow hardening | ✅/❌ | timeouts, permissions, shell, concurrency |
-| CI speed | ✅/❌ | slowest job, its queue/prep/run split |
+| CI speed | ✅/❌ | slowest job, its queue time and slowest steps |
 | Commit signing | ✅/❌ | SSH or GPG |
 | CodeScene | ✅/❌/N-A | quality gates config |
 ```
