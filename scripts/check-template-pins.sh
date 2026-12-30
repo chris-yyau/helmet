@@ -545,7 +545,7 @@ SECURITY_YML="$WF_DIR/security.yml"
 printf '\nWhole-document content parity (security.yml vs SKILL.md Section N)\n\n'
 crc=0
 if [[ -f "$SECURITY_YML" ]]; then
-  content_hash_check "$SECURITY_YML" "$SKILL" || crc=$?
+  content_hash_check "$SECURITY_YML" "$SKILL_DIR/references/b3-n-security-scanning.md" || crc=$?
 else
   echo "ERROR: $SECURITY_YML not found — cannot run content parity (fail-closed)" >&2
   crc=2
