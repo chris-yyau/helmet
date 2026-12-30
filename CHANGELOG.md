@@ -1,3 +1,10 @@
+# [1.31.0](https://github.com/chris-yyau/helmet/compare/v1.30.1...v1.31.0) (2026-12-30)
+
+
+### Features
+
+* **helmet:** time CI jobs in 11 s instead of 81 s and correct the audit checks ([#107](https://github.com/chris-yyau/helmet/issues/107)) ([d7b754c](https://github.com/chris-yyau/helmet/commit/d7b754c74103bc8aa507e3e53a6e8695d70f99a8))
+
 ## [1.30.1](https://github.com/chris-yyau/helmet/compare/v1.30.0...v1.30.1) (2026-12-30)
 
 

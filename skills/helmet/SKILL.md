@@ -4,7 +4,7 @@ description: >
   Full repo onboarding — bootstraps test infrastructure (Phase A), wires the CI/CD pipeline (Phase B),
   generates a project CLAUDE.md (Phase C), and builds a per-repo CodeGraph index (Phase D).
   Use when onboarding a new repo, setting up tests + CI from scratch, adding Codecov/pinact/SBOM/security scanning,
-  auditing pipeline completeness, fixing CI failures, deploying pipeline changes across multiple repos,
+  auditing pipeline completeness, fixing or speeding up CI, deploying pipeline changes across multiple repos,
   generating/refreshing a repo's CLAUDE.md, or building a tree-sitter code intelligence index.
   Replaces ci-pipeline-setup and test-setup.
 ---
@@ -54,7 +54,8 @@ The sections in this table are in `references/`. Read a file when you reach its 
 
 | Section | File |
 |---|---|
-| Audit the current repo (the default when no task is given), CI speed checks | `b0-audit.md` |
+| Audit the current repo (the default when no task is given) | `b0-audit.md` |
+| CI speed: measure, then cut | `b0-speed.md` |
 | Common CI failures & fixes | `b-failures.md` |
 | Phase A: tests (A0 to A4) | `a-tests.md` |
 | Phase A: gold-standard template test (A3 B, write it before A4) | `a-gold-tests.md` |
