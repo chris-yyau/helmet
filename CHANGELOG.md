@@ -1,3 +1,10 @@
+## [1.31.1](https://github.com/chris-yyau/helmet/compare/v1.31.0...v1.31.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **helmet:** find the Dependabot workflow's own earlier comment ([#101](https://github.com/chris-yyau/helmet/issues/101)) ([#108](https://github.com/chris-yyau/helmet/issues/108)) ([d8e12dc](https://github.com/chris-yyau/helmet/commit/d8e12dcb4d84044c00b3a1514299ff49fbed26e9))
+
 # [1.31.0](https://github.com/chris-yyau/helmet/compare/v1.30.1...v1.31.0) (2026-12-30)
 
 
