@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ci-timing.sh — per-job averages (seconds) over the last 50 completed runs of the
-# current repo, slowest job first, with the three slowest steps of each job's slowest run.
+# current repo, slowest job first, with the three slowest steps of each job's
+# slowest run (queue time left out).
 #
 # USAGE: [SINCE=<ISO timestamp>] ci-timing.sh
 #        ci-timing.sh --self-test
@@ -57,4 +58,4 @@ printf '%s\n' "$runs" | tr '\n' '\0' | xargs -0 -P 10 -n 1 bash -c 'set -o pipef
 
 table=$(cat "$OUT"/* | average)
 [[ -n "$table" ]] || { echo "no successful jobs in the last 50 runs, so there is no baseline" >&2; exit 1; }
-printf 'total\tqueue\truns\tworkflow / job (workflow id)\tthree slowest steps of its slowest run\n%s\n' "$table"
+printf 'total\tqueue\truns\tworkflow / job (workflow id)\tthree slowest steps of its slowest run without queue\n%s\n' "$table"

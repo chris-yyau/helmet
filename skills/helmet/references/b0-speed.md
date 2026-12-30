@@ -2,7 +2,7 @@
 
 Speed work never drops a required check or weakens a gate. Find where the time goes before changing anything — on small repos most of a job is runner setup, not the checks themselves.
 
-**1. Baseline.** For every job of the last 50 runs, list the average total and queue time, and the three slowest steps of its slowest run:
+**1. Baseline.** For every job of the last 50 runs, list the average total and queue time, and the three slowest steps of its slowest run (queue time left out):
 
 ```bash
 "$SKILL/scripts/ci-timing.sh"               # run from the target repo; SKILL = this skill's base directory
@@ -18,9 +18,9 @@ High queue → runner contention (macOS limit, too many parallel jobs). Slow ins
 | setup-* caches on, nothing useless cached | Cache rows in `b0-audit.md` + B3.0 in `b2-hardening.md` | `cache:` input / `Swatinem/rust-cache`; don't cache what the job never reads (the 10 GB per-repo budget is LRU-evicted) |
 | Tools are prebuilt, not compiled in CI | `grep -rn --include='*.yml' --include='*.yaml' -e 'go install' -e 'cargo install' .github/workflows` returns nothing | `taiki-e/install-action`, a pinned release binary, or the tool's setup action |
 | `needs:` only where data or ordering is required | For each `needs: X`, the job reads `needs.X.outputs`/`needs.X.result`, downloads X's artifact, or is a deliberate gate (release after tests, scanner after `changes`) | Delete the edge so the jobs run in parallel |
-| Longest suite split across runners | The slowest test step in the baseline is under ~2× the next slowest step | `strategy.matrix` shard (`--shard i/n` for jest/vitest/playwright, `pytest-split`, `go test` by package). See **Sharding a required check** |
+| Longest suite split across runners | The longest test step is under ~2× the next longest one. The table shows three steps per job, so open the run when a job's test step is not in it | `strategy.matrix` shard (`--shard i/n` for jest/vitest/playwright, `pytest-split`, `go test` by package). See **Sharding a required check** |
 | macOS only where macOS is needed | `grep -rn --include='*.yml' --include='*.yaml' 'macos' .github/workflows` → each hit builds/tests Apple targets | Format, lint, typecheck and dependency audit move to `ubuntu-latest`. Free accounts get 5 concurrent macOS jobs shared by every workflow (10× minute cost) |
-| Each commit runs once | In a workflow that also has `pull_request`, `push:` lists only long-lived branches (the default one, and release or maintenance branches that need their own runs); `on: [push, pull_request]` runs everything twice per PR commit | Limit `push` to those branches, after checking that no deploy or release reads the feature-branch or tag runs, and that `pull_request` (its branches, paths and types) still runs everything that loses its push run |
+| Each commit runs once | In a workflow that also has `pull_request`, `push:` lists only long-lived branches (the default one, and release or maintenance branches that need their own runs); `on: [push, pull_request]` runs everything twice per PR commit | Limit `push` to those branches, after checking that testing the merge with the base is enough (`pull_request` tests that, `push` tests the branch itself), that no deploy or release reads the feature-branch or tag runs, and that `pull_request` (its branches, paths and types) still runs everything that loses its push run |
 | No duplicated work | The same lint/test/scan does not run in two jobs or workflows; a job only restores caches and toolchains it uses (a frontend-only job doesn't pull the Rust cache) | Keep one owner per check |
 | Warm rebuild is near zero | Build twice locally; the second build should be close to instant | Dockerfile: `COPY` the lockfile and install dependencies *before* `COPY . .`; make/build targets must point at files that exist (a missing target rebuilds every time) |
 
