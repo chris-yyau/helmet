@@ -310,11 +310,11 @@ In the same PR, write these names to `.github/required-checks.lock` (see B1c) an
 
 ```bash
 case "<0 or 1>" in   # SHIPPING_MODE from Step 1
-  0) MODE=--auto-merge ;;
-  1) MODE=--shipping ;;
+  0) MODE=() ;;   # MODE=(--auto-merge) if the user agrees to it, see below
+  1) MODE=(--shipping) ;;
   *) echo "error: set the mode that Step 1 used" >&2; exit 1 ;;
 esac
-"$SKILL/scripts/protect-branch.sh" --dry-run "$MODE" --sha "$CHECK_SHA" \
+"$SKILL/scripts/protect-branch.sh" --dry-run "${MODE[@]}" --sha "$CHECK_SHA" \
   --test "<test check name>" "$OWNER/$REPO" "commitlint" "Actions security" "Code security" "Dependency CVEs" "IaC misconfig"
 ```
 

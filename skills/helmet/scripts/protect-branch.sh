@@ -11,9 +11,10 @@
 #   --dry-run     print the writes and change nothing
 # A branch without protection gets helmet's defaults. On a protected branch only the required checks
 # change (Shipping mode also turns on "strict" and enforce_admins): each is pinned to the app that the lock
-# names, and the script stops rather than drop one.
-# Known limit: the GitHub API has no conditional write, so an edit of the protection by somebody else in the
-# second between the read and the write is lost, as it is between two people on the settings page.
+# names. It stops if the list lacks a check that the branch required when it was read.
+#
+# NOT SAFE while somebody else edits the protection of the same branch: the GitHub API has no conditional write,
+# so an edit between the read and the write (about a second) is lost, as between two people on the settings page.
 set -euo pipefail
 unset GH_REPO # it would send the variable commands to another repo
 
@@ -106,6 +107,7 @@ variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r" --auto-merge --sha
   reset; echo allow_auto_merge=true > "$FX/fail"
   expect "a failure leaves the approval off" "auto-merge was not turned on" "$put
 variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r
+variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r
 api repos/o/r -X PATCH -F allow_auto_merge=false
 api repos/o/r/actions/permissions/workflow -X PUT {\"default_workflow_permissions\":\"read\",\"can_approve_pull_request_reviews\":false}" --auto-merge --sha "$S" --test "$T" o/r e2e
   reset; echo true > "$FX/fail"
@@ -113,12 +115,14 @@ api repos/o/r/actions/permissions/workflow -X PUT {\"default_workflow_permission
 variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r
 api repos/o/r -X PATCH -F allow_auto_merge=true
 api repos/o/r/actions/permissions/workflow -X PUT {\"default_workflow_permissions\":\"read\",\"can_approve_pull_request_reviews\":true}
+variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r
 api repos/o/r -X PATCH -F allow_auto_merge=false
 api repos/o/r/actions/permissions/workflow -X PUT {\"default_workflow_permissions\":\"read\",\"can_approve_pull_request_reviews\":false}" --auto-merge --sha "$S" --test "$T" o/r e2e
   reset; echo repos/o/r/actions/permissions/workflow > "$FX/fail"
   expect "a failure that cannot be undone is named" "Could not turn off: the approval by Actions." "$put
 variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r
 api repos/o/r -X PATCH -F allow_auto_merge=true
+variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r
 api repos/o/r -X PATCH -F allow_auto_merge=false" --auto-merge --sha "$S" --test "$T" o/r e2e
   reset; expect "a branch name is not a commit" "--sha <full SHA>" "" --sha main --test "$T" o/r e2e
   reset; protected '[{"context":"bot","app_id":7}]'; lock "$T" bot
@@ -153,6 +157,10 @@ api repos/o/r -X PATCH -F allow_auto_merge=false" --auto-merge --sha "$S" --test
   expect "an external check ran in Actions" "the lock names: coverage" "" --sha "$S" --test coverage o/r
   reset; echo '{"required":[{"name":"e2e","source_app":"github-actions"},{"name":"e2e","source_app":"bot"}]}' > "$FX/lock"
   expect "the lock names a check twice" "twice" "" --sha "$S" --test e2e o/r
+  reset; echo '{"required":[{"name":"e2e"}]}' > "$FX/lock"
+  expect "a lock entry without an app" "no source_app" "" --sha "$S" --test e2e o/r
+  reset; lock bot; echo '{"check_runs":[{"name":"bot","app":{"id":7,"slug":"bot"}},{"name":"bot","app":{"id":8,"slug":"bot"}}]}' > "$FX/runs"
+  expect "two apps with one name" "cannot tell which app" "" --sha "$S" --test bot o/r
   reset; lock e2e; expect "the lock differs" "differs from" "" --sha "$S" --test "$T" o/r e2e
   reset; echo '[{"type":"dir","name":"verify-r"}]' > "$FX/skills"; protected '[{"context":"e2e","app_id":null}]'
   expect "a Shipping repo needs --shipping" "this is a Shipping repo" "" --sha "$S" --test "$T" o/r e2e
@@ -219,6 +227,7 @@ if get "repos/$FULL/contents/.github/required-checks.lock?ref=$SHA" -H "Accept: 
   LOCKED=$(jq -c '[.required[].name] | unique' <<< "$BODY") || die "cannot parse .github/required-checks.lock at $SHA"
   APPS=$(jq -c '.required | map({key: .name, value: .source_app}) | from_entries' <<< "$BODY")
   jq -e '.required | length == (map(.name) | unique | length)' <<< "$BODY" > /dev/null || die "the lock names a required check twice"
+  jq -e 'all(.[]; type == "string" and . != "")' <<< "$APPS" > /dev/null || die "a required check in the lock has no source_app: $APPS"
   [[ "$LOCKED" == "$WANT" ]] || die "the list differs from .github/required-checks.lock at $SHA; make them equal first
   lock: $LOCKED
   list: $WANT"
@@ -250,7 +259,9 @@ if [[ -n "$SHIPPING" ]]; then STRICT=true; fi
 
 # The id of the app that the lock names for each check, if that app ran the check on this commit.
 IDS=$(jq -cs --argjson apps "$APPS" '[.[].check_runs[]
-  | select($apps[.name] == .app.slug and (.app.slug != "github-actions" or .app.id == 15368)) | {key: .name, value: .app.id}] | from_entries' "$TMP/runs")
+  | select($apps[.name] == .app.slug and (.app.slug != "github-actions" or .app.id == 15368)) | {key: .name, value: .app.id}]
+  | unique | if length == (unique_by(.key) | length) then from_entries else error("two apps with one name") end' "$TMP/runs") \
+  || die "cannot tell which app reports each check on $SHA"
 REPINNED=$(jq -r --argjson ids "$IDS" 'map(select(.app_id != -1 and $ids[.context] and $ids[.context] != .app_id) | .context) | join(", ")' <<< "$LIVE")
 [[ -z "$REPINNED" ]] || die "$BRANCH takes these from another app than the lock says; the user must decide: $REPINNED"
 MISSING=$(jq -r --argjson ids "$IDS" '. - ($ids | keys) | join(", ")' <<< "$WANT")
@@ -280,7 +291,8 @@ PERMISSIONS="repos/$FULL/actions/permissions/workflow"
 approval() { send PUT "$PERMISSIONS" '{"default_workflow_permissions":"read","can_approve_pull_request_reviews":'"$1"'}'; }
 undo() { # REASON: do not leave half of it on
   local left=""
-  write api "repos/$FULL" -X PATCH -F allow_auto_merge=false || left=" auto-merge"
+  write variable set DEPENDABOT_AUTO_APPROVE --body false --repo "$FULL" || left=" DEPENDABOT_AUTO_APPROVE"
+  write api "repos/$FULL" -X PATCH -F allow_auto_merge=false || left+=" auto-merge"
   approval false || left+=" the approval by Actions"
   die "$1; the checks stay required. ${left:+Could not turn off:$left. }Run this again"
 }
