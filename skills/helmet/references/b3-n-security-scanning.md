@@ -279,7 +279,7 @@ jobs:
 
 **Key points:**
 - Separate from `compliance` job — compliance handles supply-chain (SBOM, licenses, dep vulns); security handles code/config scanning
-- **`changes` detection job + `if:` gating pattern** — workflow always starts on PRs (no path filter), scanner jobs skip when no security-relevant files changed. GitHub treats skipped jobs as passing for required checks, so `Actions security` (zizmor) can safely be set as a required status check via branch protection. See B1b for the `gh api` command to set required checks
+- **`changes` detection job + `if:` gating pattern** — workflow always starts on PRs (no path filter), scanner jobs skip when no security-relevant files changed. GitHub treats skipped jobs as passing for required checks, so `Actions security` (zizmor) can safely be set as a required status check via branch protection. See B1b, Step 2, to set required checks
 - Runs on push AND PRs (unlike compliance which is push-only) — catches issues before merge
 - `tests/` excluded from semgrep and checkov to avoid false positives on test fixtures
 - `pip install` for Python tools (semgrep, checkov, zizmor) — no additional GitHub Actions to pin/maintain

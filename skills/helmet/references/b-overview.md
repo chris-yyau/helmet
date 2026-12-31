@@ -53,7 +53,7 @@ Set up the full CI pipeline for new or existing repos: tests + coverage, action 
 
 A repo that lands PRs through Cursor Cloud Shipping needs a stricter Phase B than the solo-dev default. busdriver's pr-grind posts the Shipping kick only when the repo is **private** and the default branch's protection has `enforce_admins` on, `strict` on, and every required check pinned to GitHub Actions (`app_id` 15368). Any automation that merges PRs on its own also bypasses Shipping's verification.
 
-**Settle the mode first** (the `/helmet` command does this before Phase B). The opt-in signal is the one pr-grind reads: a `verify-*` directory under `.cursor/skills/` on the default branch. B1b runs that detection right after resolving the default branch, and it forces `SHIPPING_MODE=1` whatever the user said — re-running helmet in standard mode on such a repo would otherwise silently reinstall the auto-merge workflow and turn `enforce_admins` back off. To leave Shipping mode, remove the verify skill from the default branch first; that is also what turns pr-grind's Shipping routing off.
+**Settle the mode first** (the `/helmet` command does this before Phase B). The opt-in signal is the one pr-grind reads: a `verify-*` directory under `.cursor/skills/` on the default branch. B1b runs that detection right after resolving the default branch, and it forces `SHIPPING_MODE=1` whatever the user said — re-running helmet in standard mode on such a repo would otherwise silently reinstall the auto-merge workflow. To leave Shipping mode, remove the verify skill from the default branch first; that is also what turns pr-grind's Shipping routing off. `enforce_admins` then stays on until the user turns it off.
 
 **What Shipping mode changes:**
 

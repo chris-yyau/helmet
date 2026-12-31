@@ -123,7 +123,7 @@ case "$SHIPPING_MODE" in
   0|1) ;;
   *) echo "ERROR: set SHIPPING_MODE to the mode settled before Phase B (0 or 1)" >&2; exit 1 ;;
 esac
-# Resolve the default branch up front — the branch-protection calls below build
+# Resolve the default branch up front — the read calls below build
 # paths from it (repos/.../branches/$DEFAULT_BRANCH/protection). Fail closed on a
 # failed or empty lookup so the script can't apply repo settings and THEN 404 on an
 # empty branch path, leaving the repo half-configured.
@@ -187,7 +187,7 @@ if [ "$SHIPPING_MODE" = 1 ]; then
   # Shipping pins every required check to GitHub Actions. Check the names already
   # required — the lock's AND the live protection's (the lock may be absent or
   # stale) — against what GitHub Actions actually reported on CHECK_SHA. A live
-  # check pinned to another app stops here: the PUT below would silently re-pin it.
+  # check pinned to another app stops here: re-pinning it is not for this script to decide.
   PROT_STDERR=$(mktemp)
   if ! LIVE=$(gh api "repos/$OWNER/$REPO/branches/$DEFAULT_BRANCH/protection/required_status_checks" \
         --jq 'if any((.checks // [])[]; .app_id != null and .app_id != -1 and .app_id != 15368)
@@ -203,7 +203,7 @@ if [ "$SHIPPING_MODE" = 1 ]; then
     LOCKED=$(jq -r '.required[].name' "$LOCK") || { echo "error: cannot parse required-checks.lock" >&2; exit 1; }
   fi
   # Nothing required yet (fresh repo, no lock): no reporters to confirm, and HEAD
-  # may not exist on GitHub. The late check below still covers the final list.
+  # may not exist on GitHub. protect-branch.sh covers the final list in Step 2.
   if [ -n "$LOCKED$LIVE" ]; then
     # Capture first, sort second: in a pipe, sort's status would hide a gh failure.
     REPORTED=$(gh api --paginate "repos/$OWNER/$REPO/commits/${CHECK_SHA:-$(git rev-parse HEAD)}/check-runs" \
@@ -306,7 +306,7 @@ Show the user the list and let them confirm which checks become required, and wh
 - **Required by default:** the repo's test checks, `commitlint` and `version-drift` if the repo has them, and the four scanners: `Actions security` (zizmor), `Code security` (semgrep), `Dependency CVEs` (trivy), `IaC misconfig` (checkov). Test names differ per repo (`test (ubuntu-latest)`, `coverage`, `unit`, …). Without the scanners, a Dependabot PR with a known CVE can merge when only the tests pass. A scanner job that is skipped counts as passed, so it does not block other PRs.
 - **Advisory by default:** external AI reviewers (CodeRabbit, Greptile, cubic), because a PR waits forever when the service is down, and CodeScene.
 
-In the same PR, write these names to `.github/required-checks.lock` (see B1c) and copy `scripts/check-required-checks.sh` from the root of this plugin (`../../scripts/` from this skill's folder) to `scripts/`. Push, wait for the checks, and set `CHECK_SHA` to the new head commit. Then run this with `--dry-run` first, show the user what it would write, and run it again without:
+In the same PR, write these names to `.required` in `.github/required-checks.lock` and every other PR job to `.advisory` (see B1c). Copy `scripts/check-required-checks.sh` from the root of this plugin (`../../scripts/` from this skill's folder) to `scripts/`, and run `./scripts/check-required-checks.sh --local-only`: it must exit 0. Push, wait for the checks, and set `CHECK_SHA` to the new head commit. Then run this with `--dry-run` first, show the user what it would write, and run it again without:
 
 ```bash
 "$SKILL/scripts/protect-branch.sh" --dry-run --sha "$CHECK_SHA" \
@@ -315,7 +315,7 @@ In the same PR, write these names to `.github/required-checks.lock` (see B1c) an
 
 - List exactly the names in the lock. Pass each test check with `--test`, add the others (such as `version-drift`) at the end, and leave out the ones this repo does not have.
 - Nobody may edit the protection of the branch while it runs.
-- On an unprotected branch it applies helmet's defaults. On a protected branch it writes only the required checks (in Shipping mode also `strict` and `enforce_admins`); it does not send reviews or push restrictions. It stops if the branch requires a check that is not in your list; ask the user before you add or remove one. It also stops if the branch is protected but "Require status checks to pass" is off; the user turns that on in the branch's settings first. A required check that is a commit status and not a check run also stops it, because it cannot see who reports that; set such a check by hand.
+- On an unprotected branch it applies helmet's defaults. On a protected branch it writes only the required checks (in Shipping mode also `strict` and `enforce_admins`); it does not send reviews or push restrictions. It stops if the branch requires a check that is not in your list; ask the user before you add or remove one. It also stops if the branch is protected but "Require status checks to pass" is off; the user turns that on in the branch's settings first. A required check that is a commit status and not a check run also stops it, because it cannot see who reports that. The user then sets the whole list by hand, and Step 3 is left out: its three commands need the user's own confirmation that the branch is protected.
 - Add `--shipping` in Shipping mode. If the default branch has a `verify-*` skill, the script stops without it. It pins every check to GitHub Actions and turns on `strict` and `enforce_admins`.
 
 **Step 3: auto-merge, only in standard mode, after Step 2 succeeded.** Ask the user first. With it, a PR can merge as soon as its required checks pass, and GitHub Actions approves safe Dependabot PRs, which counts as a review. If the user says no, skip this step: the Dependabot workflow then only comments.
@@ -358,7 +358,7 @@ It must exit 0. Surface (e) names every PR job that is in neither `.required` no
 
 ### B1c. Required-Check Name Registry + Source-App Lock
 
-GitHub branch protection records required checks by literal name only — no source-app pinning, no schema. Two failure modes follow:
+GitHub branch protection finds required checks by name. A write can also name the app that must report the check (`app_id`; B1b sends it, and -1 means any app). Without it, GitHub picks the app that last reported the check, or any app. Two failure modes follow:
 
 1. **Silent rename break.** A job's `name:` (or job key, when no name is set) is renamed in a workflow .yml. The old name remains in branch protection's `contexts:` list, never matches any check on subsequent PRs, and PRs hang on a "pending" required check that never resolves. There is no error message — just a PR that never goes green.
 2. **Same-name spoofing / app drift.** A different integration starts posting a status under the same name (intentional migration that wasn't reviewed, or accidental clash). Branch protection accepts the new reporter without flagging the change.
@@ -392,7 +392,7 @@ All three are addressed by recording each required check in `.github/required-ch
 }
 ```
 
-Recognized `source_app` values: `github-actions` (in-repo workflow), `codescene`, `codecov`, `coderabbitai`, `greptile`, `cubic`, `github-copilot`, `gitguardian`. Add new ones as needed — the script treats anything other than `github-actions` as an external app and skips the workflow-file check for it.
+Recognized `source_app` values: the slug of the app that reports the check: `github-actions` (in-repo workflow), `codescene-delta-analysis`, `gitguardian`, and others. Copy it from the check run: `gh api "repos/OWNER/REPO/commits/SHA/check-runs?per_page=100" --paginate --jq '.check_runs[] | [.name, .app.slug] | @tsv'`. The script treats anything other than `github-actions` as an external app and skips the workflow-file check for it.
 
 **Matrix-derived check names** — when a workflow job uses `strategy.matrix`, GitHub renders each combination as `<base> (<label>)` where `<base>` is the explicit `name:` (or bare job key) and `<label>` is the comma-joined matrix values. Each rendered name appears as a separate context in branch protection. Express each one in the lock with an optional `matrix_value` field holding the literal label content:
 
@@ -426,7 +426,7 @@ Surface (a) compares the lock's `name` against `<base> (<matrix_value>)`; surfac
 
 1. Edit `.github/required-checks.lock` (lock).
 2. Edit the workflow's `name:` field or job key (source).
-3. Run `gh api -X PATCH repos/OWNER/REPO/branches/main/protection/required_status_checks` with the updated contexts (server). Use PATCH not PUT — see B4b for the idempotent pattern.
+3. Run `gh api -X PATCH repos/OWNER/REPO/branches/main/protection/required_status_checks` with the updated `checks`, each with its `app_id` (server). With plain `contexts`, GitHub picks the app itself, and that can replace the pins that B1b set. Use PATCH not PUT — see B4b for the idempotent pattern.
 4. Run `scripts/check-required-checks.sh` and confirm zero drift on all five surfaces.
 
 Skipping any step leaves the surfaces out of sync, which is exactly what the lock is supposed to prevent.
@@ -471,9 +471,11 @@ Pure branch-protection update — no code change, no PR. Use when an existing
 repo deployed helmet's `security.yml` but the scanners aren't required-checks.
 Idempotent: re-adds existing required checks unchanged.
 
+The PATCH sends `checks`, not `contexts`: live pins stay as they are, and an added
+scanner is pinned to GitHub Actions (app_id 15368).
+
 **Shipping-mode repos** (a `verify-*` skill on the default branch, detected as
-B1b does): the PATCH sends `checks` pinned to GitHub Actions (app_id 15368)
-instead of `contexts`, so the Shipping pins survive. A repo with a required check
+B1b does): a repo with a required check
 that is unpinned or pinned to another app is refused; fix it via B1b, which
 verifies who reports each check. Run the "Shipping Mode" Verify
 block afterwards.
@@ -543,9 +545,9 @@ for full in "${REPOS[@]}"; do
     # --paginate is required: the default `/check-runs` page size is 30, so
     # a commit with many CI jobs (per-OS test matrix, multiple bots) could
     # silently drop a scanner from AVAILABLE. Aggregate all pages, dedup.
-    # Shipping repos pin added scanners to Actions, so only count Actions runs.
+    # Added scanners are pinned to Actions, so only count Actions runs.
     AVAILABLE_RAW=$(gh api --paginate "repos/$full/commits/$RECENT_SHA/check-runs" \
-      --jq "if \"$SHIP\" == \"1\" then .check_runs[] | select(.app.id == 15368) | .name else .check_runs[].name end" 2>/dev/null \
+      --jq '.check_runs[] | select(.app.id == 15368) | .name' 2>/dev/null \
       | jq -Rs 'split("\n") | map(select(. != "")) | unique')
     AVAILABLE=${AVAILABLE_RAW:-"[]"}
   fi
@@ -562,11 +564,12 @@ for full in "${REPOS[@]}"; do
   # Apply (PATCH preserves other branch-protection settings; we propagate the
   # current strict value so an intentional `strict: false` repo isn't silently
   # changed). Echo a per-repo ❌ on failure so fleet runs surface errors
-  # instead of relying on stderr being noticed. Shipping repos send app-pinned
-  # `checks` — `contexts` would let GitHub pick each check's app.
-  if ! jq -nc --argjson contexts "$MERGED" --argjson strict "$STRICT_CUR" --arg ship "$SHIP" \
-        'if $ship == "1" then {strict: $strict, checks: ($contexts | map({context: ., app_id: 15368}))}
-         else {strict: $strict, contexts: $contexts} end' \
+  # instead of relying on stderr being noticed. A live check keeps its app (-1 =
+  # any app); an added scanner is pinned to GitHub Actions.
+  if ! jq -nc --argjson contexts "$MERGED" --argjson strict "$STRICT_CUR" --argjson live "$CURRENT" --argjson prot "$PROT_RAW" '
+        {strict: $strict, checks: ($contexts | map(. as $name | {context: ., app_id:
+          (if ($live | index($name)) == null then 15368
+           else ([$prot.checks[]? | select(.context == $name) | .app_id][0] // -1) end)}))}' \
        | gh api "repos/$full/branches/$DEFAULT_BRANCH/protection/required_status_checks" \
            -X PATCH --input - --jq '{strict, contexts}'; then
     echo "  ❌ PATCH failed for $full"
