@@ -301,7 +301,7 @@ RUNS=$(gh api "repos/$OWNER/$REPO/commits/$CHECK_SHA/check-runs?per_page=100" --
 sort -u <<<"$RUNS"
 ```
 
-Show the user the list and let them confirm which checks become required:
+Show the user the list and let them confirm which checks become required, and which of those run the tests:
 
 - **Required by default:** the repo's test checks, `commitlint` and `version-drift` if the repo has them, and the four scanners: `Actions security` (zizmor), `Code security` (semgrep), `Dependency CVEs` (trivy), `IaC misconfig` (checkov). Test names differ per repo (`test (ubuntu-latest)`, `coverage`, `unit`, …). Without the scanners, a Dependabot PR with a known CVE can merge when only the tests pass. A scanner job that is skipped counts as passed, so it does not block other PRs.
 - **Advisory by default:** external AI reviewers (CodeRabbit, Greptile, cubic), because a PR waits forever when the service is down, and CodeScene.
@@ -319,7 +319,7 @@ esac
 ```
 
 - List exactly the names in the lock. Pass each test check with `--test`, add the others (such as `version-drift`) at the end, and leave out the ones this repo does not have.
-- On an unprotected branch it applies helmet's defaults. On a protected branch it changes only the required checks: reviews, push restrictions and admin enforcement stay. It stops if the branch requires a check that is not in your list; ask the user before you add or remove one.
+- On an unprotected branch it applies helmet's defaults. On a protected branch, reviews and push restrictions always stay, and standard mode changes only the required checks. It stops if the branch requires a check that is not in your list; ask the user before you add or remove one.
 - `--auto-merge` turns on auto-merge and lets GitHub Actions approve safe Dependabot PRs. That approval counts as a review, also for rules that need one. Ask the user before you use it. If the organization does not allow the approval, the workflow only comments on the PRs.
 - `--shipping` is for Shipping mode. If the default branch has a `verify-*` skill, the script stops without it. It pins every check to GitHub Actions, turns on `enforce_admins` and leaves auto-merge off.
 

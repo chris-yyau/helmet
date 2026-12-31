@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # protect-branch.sh — require these checks on the default branch. Run it after the workflows ran on a PR.
 #
-# USAGE: protect-branch.sh [--dry-run] [--shipping] [--auto-merge] --sha <commit> --test <check> OWNER/REPO [CHECK...]
+# USAGE: protect-branch.sh [--dry-run] [--shipping] [--auto-merge] --sha <full SHA> --test <check> OWNER/REPO [CHECK...]
 #        protect-branch.sh --self-test
-#   --sha         a commit the checks ran on, normally the PR head
-#   --test        a required check that runs the tests; repeat it for more. One is needed, because nothing
-#                 else notices a branch that requires lint and scanners but no test
+#   --sha         the full SHA of a commit the checks ran on, normally the PR head
+#   --test        a required check that runs the tests; repeat it for more. A name cannot show that, so the
+#                 user confirms it. One is needed: it is easy to require lint and scanners but no test
 #   --shipping    Shipping mode; needed when the default branch has a verify-* skill
 #   --auto-merge  then turn on auto-merge and let Actions approve safe Dependabot PRs (never in Shipping mode)
 #   --dry-run     print the writes and change nothing
 # A branch without protection gets helmet's defaults. On a protected branch only the required checks
 # change (Shipping mode also turns on "strict" and enforce_admins): each is pinned to the app that the lock
-# names, and the script stops rather than drop one. GitHub has no "write only if unchanged", so do not edit
-# the protection of the branch while this runs.
+# names, and the script stops rather than drop one.
+# Known limit: the GitHub API has no conditional write, so an edit of the protection by somebody else in the
+# second between the read and the write is lost, as it is between two people on the settings page.
 set -euo pipefail
 unset GH_REPO # it would send the variable commands to another repo
 
@@ -68,9 +69,9 @@ self_test() {
     echo '{"default_branch":"main","private":true}' > "$FX/repo"; echo '[]' > "$FX/contents"
     # two pages, as "gh api --paginate" prints them
     echo '{"check_runs":[{"name":"test (a, b)","app":{"id":15368,"slug":"github-actions"}}]}
-      {"check_runs":[{"name":"lint","app":{"id":15368,"slug":"github-actions"}},{"name":"bot","app":{"id":7,"slug":"bot"}}]}' > "$FX/runs"
+      {"check_runs":[{"name":"e2e","app":{"id":15368,"slug":"github-actions"}},{"name":"bot","app":{"id":7,"slug":"bot"}}]}' > "$FX/runs"
     echo 'gh: Branch not protected (HTTP 404)' > "$FX/prot.err"
-    lock "test (a, b)" lint
+    lock "test (a, b)" e2e
   }
   protected() { # CHECKS, a JSON list
     echo '{"required_status_checks":{"strict":false,"contexts":[],"checks":'"$1"'},"enforce_admins":{"enabled":false},"required_pull_request_reviews":{"required_approving_review_count":2}}' > "$FX/prot"
@@ -83,76 +84,91 @@ self_test() {
     elif [[ "$rc" == 0 || "$out" != *"$err"* ]]; then echo "FAIL $name: expected '$err', got ($rc) $out"; failed=1; fi
     if [[ "$(cat "$FX/log")" != "$writes" ]]; then echo "FAIL $name: writes were:"; cat "$FX/log"; failed=1; fi
   }
-  local P="repos/o/r/branches/main/protection" T="test (a, b)"
-  local put="api $P -X PUT {\"required_status_checks\":{\"strict\":true,\"contexts\":[],\"checks\":[{\"context\":\"lint\",\"app_id\":15368},{\"context\":\"$T\",\"app_id\":15368}]},\"enforce_admins\":false,\"required_pull_request_reviews\":null,\"restrictions\":null}"
-  local pins="{\"strict\":true,\"checks\":[{\"context\":\"lint\",\"app_id\":15368},{\"context\":\"$T\",\"app_id\":15368}]}"
+  local P="repos/o/r/branches/main/protection" T="test (a, b)" S
+  S=$(printf "%040d" 0)
+  local put="api $P -X PUT {\"required_status_checks\":{\"strict\":true,\"contexts\":[],\"checks\":[{\"context\":\"e2e\",\"app_id\":15368},{\"context\":\"$T\",\"app_id\":15368}]},\"enforce_admins\":false,\"required_pull_request_reviews\":null,\"restrictions\":null}"
+  local pins="{\"strict\":true,\"checks\":[{\"context\":\"e2e\",\"app_id\":15368},{\"context\":\"$T\",\"app_id\":15368}]}"
 
-  reset; expect "new protection" ok "$put" --sha s --test "$T" o/r lint
-  reset; expect "dry run" ok "" --dry-run --auto-merge --sha s --test "$T" o/r lint
+  reset; expect "new protection" ok "$put" --sha "$S" --test "$T" o/r e2e
+  reset; expect "dry run" ok "" --dry-run --auto-merge --sha "$S" --test "$T" o/r e2e
   reset; expect "auto-merge comes after protection" ok "$put
 variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r
-api repos/o/r/actions/permissions/workflow -X PUT {\"default_workflow_permissions\":\"read\",\"can_approve_pull_request_reviews\":true}
 api repos/o/r -X PATCH -F allow_auto_merge=true
-variable set DEPENDABOT_AUTO_APPROVE --body true --repo o/r" --auto-merge --sha s --test "$T" o/r lint
+api repos/o/r/actions/permissions/workflow -X PUT {\"default_workflow_permissions\":\"read\",\"can_approve_pull_request_reviews\":true}
+variable set DEPENDABOT_AUTO_APPROVE --body true --repo o/r" --auto-merge --sha "$S" --test "$T" o/r e2e
   reset; echo "$P" > "$FX/fail"
-  expect "failed protection stops before auto-merge" "protection was not applied" "" --auto-merge --sha s --test "$T" o/r lint
+  expect "failed protection stops before auto-merge" "protection was not applied" "" --auto-merge --sha "$S" --test "$T" o/r e2e
   reset; echo repos/o/r/actions/permissions/workflow > "$FX/fail"; echo 409 > "$FX/code"
   expect "the organization blocks approval" ok "$put
 variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r
 api repos/o/r -X PATCH -F allow_auto_merge=true
-variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r" --auto-merge --sha s --test "$T" o/r lint
+variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r" --auto-merge --sha "$S" --test "$T" o/r e2e
   reset; echo allow_auto_merge=true > "$FX/fail"
   expect "a failure leaves the approval off" "auto-merge was not turned on" "$put
 variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r
-api repos/o/r/actions/permissions/workflow -X PUT {\"default_workflow_permissions\":\"read\",\"can_approve_pull_request_reviews\":true}" --auto-merge --sha s --test "$T" o/r lint
+api repos/o/r -X PATCH -F allow_auto_merge=false
+api repos/o/r/actions/permissions/workflow -X PUT {\"default_workflow_permissions\":\"read\",\"can_approve_pull_request_reviews\":false}" --auto-merge --sha "$S" --test "$T" o/r e2e
+  reset; echo true > "$FX/fail"
+  expect "a failure at the last step undoes the rest" "DEPENDABOT_AUTO_APPROVE was not set; the checks stay required. Run" "$put
+variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r
+api repos/o/r -X PATCH -F allow_auto_merge=true
+api repos/o/r/actions/permissions/workflow -X PUT {\"default_workflow_permissions\":\"read\",\"can_approve_pull_request_reviews\":true}
+api repos/o/r -X PATCH -F allow_auto_merge=false
+api repos/o/r/actions/permissions/workflow -X PUT {\"default_workflow_permissions\":\"read\",\"can_approve_pull_request_reviews\":false}" --auto-merge --sha "$S" --test "$T" o/r e2e
+  reset; echo repos/o/r/actions/permissions/workflow > "$FX/fail"
+  expect "a failure that cannot be undone is named" "Could not turn off: the approval by Actions." "$put
+variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r
+api repos/o/r -X PATCH -F allow_auto_merge=true
+api repos/o/r -X PATCH -F allow_auto_merge=false" --auto-merge --sha "$S" --test "$T" o/r e2e
+  reset; expect "a branch name is not a commit" "--sha <full SHA>" "" --sha main --test "$T" o/r e2e
   reset; protected '[{"context":"bot","app_id":7}]'; lock "$T" bot
-  expect "a protected branch only gets the new check" ok "api $P/required_status_checks -X PATCH {\"strict\":false,\"checks\":[{\"context\":\"bot\",\"app_id\":7},{\"context\":\"$T\",\"app_id\":15368}]}" --sha s --test "$T" o/r bot
-  reset; protected '[{"context":"lint","app_id":15368}]'; lock lint
-  expect "nothing to change" ok "" --sha s --test lint o/r
-  reset; protected '[{"context":"lint","app_id":null}]'; lock lint
-  expect "a check that any app may report is pinned" ok "api $P/required_status_checks -X PATCH {\"strict\":false,\"checks\":[{\"context\":\"lint\",\"app_id\":15368}]}" --sha s --test lint o/r
-  expect "a name with a line break" "line break" "$(cat "$FX/log")" --sha s --test $'lint\nlint' o/r
-  reset; protected '[{"context":"lint","app_id":null},{"context":"old","app_id":null}]'
-  expect "a live check is missing from the list" "old" "" --sha s --test "$T" o/r lint
+  expect "a protected branch only gets the new check" ok "api $P/required_status_checks -X PATCH {\"strict\":false,\"checks\":[{\"context\":\"bot\",\"app_id\":7},{\"context\":\"$T\",\"app_id\":15368}]}" --sha "$S" --test "$T" o/r bot
+  reset; protected '[{"context":"e2e","app_id":15368}]'; lock e2e
+  expect "nothing to change" ok "" --sha "$S" --test e2e o/r
+  reset; protected '[{"context":"e2e","app_id":null}]'; lock e2e
+  expect "a check that any app may report is pinned" ok "api $P/required_status_checks -X PATCH {\"strict\":false,\"checks\":[{\"context\":\"e2e\",\"app_id\":15368}]}" --sha "$S" --test e2e o/r
+  expect "a name with a line break" "line break" "$(cat "$FX/log")" --sha "$S" --test $'e2e\nlint' o/r
+  reset; protected '[{"context":"e2e","app_id":null},{"context":"old","app_id":null}]'
+  expect "a live check is missing from the list" "old" "" --sha "$S" --test "$T" o/r e2e
   reset; echo '{"enforce_admins":{"enabled":true}}' > "$FX/prot"
-  expect "protection without required checks" "turn on" "" --sha s --test "$T" o/r lint
+  expect "protection without required checks" "turn on" "" --sha "$S" --test "$T" o/r e2e
   reset; echo 'gh: Not Found (HTTP 404)' > "$FX/prot.err"
-  expect "protection cannot be read" "administrator" "" --sha s --test "$T" o/r lint
+  expect "protection cannot be read" "administrator" "" --sha "$S" --test "$T" o/r e2e
   reset; echo 'gh: Server Error (HTTP 500)' > "$FX/prot.err"
-  expect "GitHub fails" "HTTP 500" "" --sha s --test "$T" o/r lint
-  reset; lock "$T" typo; expect "a check that never ran" "typo" "" --sha s --test "$T" o/r typo
-  reset; expect "no test check" "--test" "" --sha s o/r lint
+  expect "GitHub fails" "HTTP 500" "" --sha "$S" --test "$T" o/r e2e
+  reset; lock "$T" typo; expect "a check that never ran" "typo" "" --sha "$S" --test "$T" o/r typo
+  reset; expect "no test check" "--test" "" --sha "$S" o/r e2e
   reset; protected '[{"context":"old","app_id":null}]'; lock "$T" old
-  expect "a required check no longer runs" "the lock names: old" "" --sha s --test "$T" o/r old
+  expect "a required check no longer runs" "the lock names: old" "" --sha "$S" --test "$T" o/r old
   reset; protected '[{"context":"bot","app_id":9}]'; lock bot
-  expect "a required test is pinned to another app" "takes these from another app than the lock says; the user must decide: bot" "" --sha s --test bot o/r
-  reset; protected '[{"context":"lint","app_id":7}]'
-  echo '{"check_runs":[{"name":"test (a, b)","app":{"id":15368,"slug":"github-actions"}},{"name":"lint","app":{"id":7,"slug":"bot"}}]}' > "$FX/runs"
-  expect "a live check comes from another app than the lock says" "the lock names: lint" "" --sha s --test "$T" o/r lint
-  reset; echo '{"check_runs":[{"name":"lint","app":{"id":7,"slug":"bot"}}]}' > "$FX/runs"; lock lint
-  expect "a new test ran in another app than the lock says" "the lock names: lint" "" --sha s --test lint o/r
-  reset; lock -x lint; expect "a name that starts with a dash" "the lock names: -x" "" --sha s --test lint o/r -x
-  reset; lock lint; sed 's/lint/coverage/;s/github-actions/codecov/' "$FX/lock" > "$FX/lock2"; mv "$FX/lock2" "$FX/lock"
+  expect "a required test is pinned to another app" "takes these from another app than the lock says; the user must decide: bot" "" --sha "$S" --test bot o/r
+  reset; protected '[{"context":"e2e","app_id":7}]'
+  echo '{"check_runs":[{"name":"test (a, b)","app":{"id":15368,"slug":"github-actions"}},{"name":"e2e","app":{"id":7,"slug":"bot"}}]}' > "$FX/runs"
+  expect "a live check comes from another app than the lock says" "the lock names: e2e" "" --sha "$S" --test "$T" o/r e2e
+  reset; echo '{"check_runs":[{"name":"e2e","app":{"id":7,"slug":"bot"}}]}' > "$FX/runs"; lock e2e
+  expect "a new test ran in another app than the lock says" "the lock names: e2e" "" --sha "$S" --test e2e o/r
+  reset; lock -x e2e; expect "a name that starts with a dash" "the lock names: -x" "" --sha "$S" --test e2e o/r -x
+  reset; lock e2e; sed 's/e2e/coverage/;s/github-actions/codecov/' "$FX/lock" > "$FX/lock2"; mv "$FX/lock2" "$FX/lock"
   echo '{"check_runs":[{"name":"coverage","app":{"id":15368,"slug":"github-actions"}}]}' > "$FX/runs"
-  expect "an external check ran in Actions" "the lock names: coverage" "" --sha s --test coverage o/r
-  reset; echo '{"required":[{"name":"lint","source_app":"github-actions"},{"name":"lint","source_app":"bot"}]}' > "$FX/lock"
-  expect "the lock names a check twice" "twice" "" --sha s --test lint o/r
-  reset; lock lint; expect "the lock differs" "differs from" "" --sha s --test "$T" o/r lint
-  reset; echo '[{"type":"dir","name":"verify-r"}]' > "$FX/skills"; protected '[{"context":"lint","app_id":null}]'
-  expect "a Shipping repo needs --shipping" "this is a Shipping repo" "" --sha s --test "$T" o/r lint
+  expect "an external check ran in Actions" "the lock names: coverage" "" --sha "$S" --test coverage o/r
+  reset; echo '{"required":[{"name":"e2e","source_app":"github-actions"},{"name":"e2e","source_app":"bot"}]}' > "$FX/lock"
+  expect "the lock names a check twice" "twice" "" --sha "$S" --test e2e o/r
+  reset; lock e2e; expect "the lock differs" "differs from" "" --sha "$S" --test "$T" o/r e2e
+  reset; echo '[{"type":"dir","name":"verify-r"}]' > "$FX/skills"; protected '[{"context":"e2e","app_id":null}]'
+  expect "a Shipping repo needs --shipping" "this is a Shipping repo" "" --sha "$S" --test "$T" o/r e2e
   expect "Shipping mode pins and enforces, and keeps auto-merge off" ok "api $P/required_status_checks -X PATCH $pins
-api $P/enforce_admins -X POST" --shipping --auto-merge --sha s --test "$T" o/r lint
-  reset; rm "$FX/lock"; expect "there is no lock" "there is no .github/required-checks.lock" "" --sha s --test "$T" o/r lint
-  reset; echo '{"required":[{"name":"lint","source_app":"codecov"}]}' > "$FX/lock"
-  expect "Shipping mode needs a lock for GitHub Actions" "the lock says: {" "" --shipping --sha s --test lint o/r
-  reset; lock "$T" bot; expect "Shipping mode needs GitHub Actions" "the lock says: {" "" --shipping --sha s --test "$T" o/r bot
-  reset; protected '[{"context":"lint","app_id":7}]'
-  expect "Shipping mode does not re-pin another app" "another app" "" --shipping --sha s --test "$T" o/r lint
+api $P/enforce_admins -X POST" --shipping --auto-merge --sha "$S" --test "$T" o/r e2e
+  reset; rm "$FX/lock"; expect "there is no lock" "there is no .github/required-checks.lock" "" --sha "$S" --test "$T" o/r e2e
+  reset; echo '{"required":[{"name":"e2e","source_app":"codecov"}]}' > "$FX/lock"
+  expect "Shipping mode needs a lock for GitHub Actions" "the lock says: {" "" --shipping --sha "$S" --test e2e o/r
+  reset; lock "$T" bot; expect "Shipping mode needs GitHub Actions" "the lock says: {" "" --shipping --sha "$S" --test "$T" o/r bot
+  reset; protected '[{"context":"e2e","app_id":7}]'
+  expect "Shipping mode does not re-pin another app" "another app" "" --shipping --sha "$S" --test "$T" o/r e2e
   reset; echo '{"default_branch":"main","private":false}' > "$FX/repo"
-  expect "Shipping mode needs a private repo" "private" "" --shipping --sha s --test "$T" o/r lint
+  expect "Shipping mode needs a private repo" "private" "" --shipping --sha "$S" --test "$T" o/r e2e
   reset; echo '{"default_branch":"main","private":true,"allow_auto_merge":true}' > "$FX/repo"
-  expect "Shipping mode needs auto-merge off" "auto-merge is on" "" --shipping --sha s --test "$T" o/r lint
-  reset; rm "$FX/contents"; expect "contents cannot be read" "contents" "" --sha s --test "$T" o/r lint
+  expect "Shipping mode needs auto-merge off" "auto-merge is on" "" --shipping --sha "$S" --test "$T" o/r e2e
+  reset; rm "$FX/contents"; expect "contents cannot be read" "contents" "" --sha "$S" --test "$T" o/r e2e
   [[ "$failed" == 0 ]] || exit 1
   echo "self-test: PASS"
 }
@@ -172,8 +188,8 @@ while [[ "${1:-}" == --* ]]; do
   esac
   shift
 done
-[[ -n "$SHA" && ${#TESTS[@]} -gt 0 && "${1:-}" == */* ]] \
-  || die "usage: protect-branch.sh [--dry-run] [--shipping] [--auto-merge] --sha <commit> --test <check> OWNER/REPO [CHECK...]"
+[[ "$SHA" =~ ^[0-9a-f]{40}$ && ${#TESTS[@]} -gt 0 && "${1:-}" == */* ]] \
+  || die "usage: protect-branch.sh [--dry-run] [--shipping] [--auto-merge] --sha <full SHA> --test <check> OWNER/REPO [CHECK...]"
 FULL=$1; shift
 WANT=$(names "${TESTS[@]}" "$@")
 jq -e 'all(test("\\S"))' <<< "$WANT" > /dev/null || die "a check name is empty"
@@ -233,7 +249,8 @@ DROPPED=$(jq -r --argjson want "$WANT" 'map(.context) - $want | join(", ")' <<< 
 if [[ -n "$SHIPPING" ]]; then STRICT=true; fi
 
 # The id of the app that the lock names for each check, if that app ran the check on this commit.
-IDS=$(jq -cs --argjson apps "$APPS" '[.[].check_runs[] | select($apps[.name] == .app.slug) | {key: .name, value: .app.id}] | from_entries' "$TMP/runs")
+IDS=$(jq -cs --argjson apps "$APPS" '[.[].check_runs[]
+  | select($apps[.name] == .app.slug and (.app.slug != "github-actions" or .app.id == 15368)) | {key: .name, value: .app.id}] | from_entries' "$TMP/runs")
 REPINNED=$(jq -r --argjson ids "$IDS" 'map(select(.app_id != -1 and $ids[.context] and $ids[.context] != .app_id) | .context) | join(", ")' <<< "$LIVE")
 [[ -z "$REPINNED" ]] || die "$BRANCH takes these from another app than the lock says; the user must decide: $REPINNED"
 MISSING=$(jq -r --argjson ids "$IDS" '. - ($ids | keys) | join(", ")' <<< "$WANT")
@@ -259,18 +276,24 @@ echo "$BRANCH requires: $(jq -r 'join(", ")' <<< "$WANT")"
 if [[ -z "$AUTO_MERGE" ]]; then exit; fi
 if [[ -n "$SHIPPING" ]]; then echo "auto-merge: left off (Shipping mode)"; exit; fi
 echo "note: with --auto-merge, GitHub Actions approves safe Dependabot PRs, and that counts as a review"
+PERMISSIONS="repos/$FULL/actions/permissions/workflow"
+approval() { send PUT "$PERMISSIONS" '{"default_workflow_permissions":"read","can_approve_pull_request_reviews":'"$1"'}'; }
+undo() { # REASON: do not leave half of it on
+  local left=""
+  write api "repos/$FULL" -X PATCH -F allow_auto_merge=false || left=" auto-merge"
+  approval false || left+=" the approval by Actions"
+  die "$1; the checks stay required. ${left:+Could not turn off:$left. }Run this again"
+}
 write variable set DEPENDABOT_AUTO_APPROVE --body false --repo "$FULL" || die "DEPENDABOT_AUTO_APPROVE was not turned off first"
-APPROVE='{"default_workflow_permissions":"read","can_approve_pull_request_reviews":true}'
+write api "repos/$FULL" -X PATCH -F allow_auto_merge=true || undo "auto-merge was not turned on"
 ALLOWED=true
-if ! send PUT "repos/$FULL/actions/permissions/workflow" "$APPROVE" 2> "$TMP/err"; then
-  grep -q 'HTTP 409' "$TMP/err" || die "Actions may not approve PRs: $(cat "$TMP/err")"
+if ! approval true 2> "$TMP/err"; then
+  grep -q 'HTTP 409' "$TMP/err" || undo "Actions may not approve PRs: $(cat "$TMP/err")"
   ALLOWED=false # the organization or enterprise does not let Actions approve PRs
 fi
-write api "repos/$FULL" -X PATCH -F allow_auto_merge=true || die "auto-merge was not turned on"
-# The variable comes last, because only "true" makes the workflow approve. If this fails, auto-merge is on but
-# nothing approves, and the required checks are in force: run the script again. "false" also overrides an
+# The variable comes last, because only "true" makes the workflow approve. "false" also overrides an
 # organization variable, which a delete would not.
-write variable set DEPENDABOT_AUTO_APPROVE --body "$ALLOWED" --repo "$FULL" || die "DEPENDABOT_AUTO_APPROVE was not set; run this again"
+write variable set DEPENDABOT_AUTO_APPROVE --body "$ALLOWED" --repo "$FULL" || undo "DEPENDABOT_AUTO_APPROVE was not set"
 if [[ -n "$DRY" ]]; then echo "(--body false if the organization does not let Actions approve PRs)"
 elif [[ "$ALLOWED" == true ]]; then echo "Dependabot: safe updates are approved and merged automatically"
 else echo "Dependabot: comments only; the organization does not let Actions approve PRs, so merge safe updates by hand"; fi
