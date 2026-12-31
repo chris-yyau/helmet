@@ -8,9 +8,9 @@
 #                 user confirms it. One is needed: it is easy to require lint and scanners but no test
 #   --shipping    Shipping mode; needed when the default branch has a verify-* skill
 #   --dry-run     print the writes and change nothing
-# A branch without protection gets helmet's defaults. On a protected branch only the required checks
-# change (Shipping mode also turns on "strict" and enforce_admins): each is pinned to the app that the lock
-# names. It stops if the list lacks a check that the branch required when it was read.
+# A branch without protection gets helmet's defaults. On a protected branch it writes only the required checks
+# (in Shipping mode also "strict" and enforce_admins), and each is pinned to the app that the lock names.
+# It stops if the list lacks a check that the branch required when it was read.
 #
 # NOT SAFE while somebody else edits the protection of the same branch: the GitHub API has no conditional write,
 # so an edit between the read and the write (about a second) is lost, as between two people on the settings page.
@@ -25,7 +25,7 @@ get() { # sets BODY; returns 1 on a 404; stops on any other failure
 }
 
 send() { # METHOD PATH [JSON]
-  if [[ -n "$DRY" ]]; then echo "would $*"; return; fi
+  if [[ -n "$DRY" ]]; then PLANNED=1; echo "would $*"; return; fi
   printf '%s' "${3:-}" > "$TMP/body" || return 1
   gh api "$2" -X "$1" ${3:+--input "$TMP/body"} > /dev/null
 }
@@ -81,7 +81,7 @@ self_test() {
   protected() { # CHECKS, a JSON list
     echo '{"required_status_checks":{"strict":false,"contexts":[],"checks":'"$1"'},"enforce_admins":{"enabled":false},"required_pull_request_reviews":{"required_approving_review_count":2}}' > "$FX/prot"
   }
-  local failed=0
+  local failed=0 dry
   expect() { # NAME, "ok" or the error to find, the writes to find, arguments
     local name=$1 err=$2 writes=$3 out rc=0; shift 3
     out=$("$BASH" "$0" "$@" 2>&1) || rc=$?
@@ -106,7 +106,11 @@ self_test() {
   expect "a protected branch only gets the new check" ok "api $P/required_status_checks -X PATCH {\"strict\":false,\"checks\":[{\"context\":\"bot\",\"app_id\":7},{\"context\":\"$T\",\"app_id\":15368}]}" --sha "$S" --test "$T" o/r bot
   reset; protected '[{"context":"e2e","app_id":15368}]'; lock e2e
   expect "nothing to change" ok "" --sha "$S" --test e2e o/r
+  dry=$("$BASH" "$0" --dry-run --sha "$S" --test e2e o/r)
+  if [[ "$dry" != *"nothing to write"* ]]; then echo "FAIL a dry run without a write: $dry"; failed=1; fi
   reset; protected '[{"context":"e2e","app_id":null}]'; lock e2e
+  dry=$("$BASH" "$0" --dry-run --sha "$S" --test e2e o/r)
+  if [[ "$dry" != *"would PATCH"* || "$dry" == *"nothing to write"* ]]; then echo "FAIL a dry run with a write: $dry"; failed=1; fi
   expect "a check that any app may report is pinned" ok "api $P/required_status_checks -X PATCH {\"strict\":false,\"checks\":[{\"context\":\"e2e\",\"app_id\":15368}]}" --sha "$S" --test e2e o/r
   expect "a name with a line break" "line break" "$(cat "$FX/log")" --sha "$S" --test $'e2e\nlint' o/r
   reset; protected '[{"context":"e2e","app_id":null},{"context":"old","app_id":null}]'
@@ -164,7 +168,7 @@ api $P/enforce_admins -X POST" --shipping --sha "$S" --test "$T" o/r e2e
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-DRY="" SHIPPING="" SHA="" TESTS=()
+DRY="" PLANNED="" SHIPPING="" SHA="" TESTS=()
 while [[ "${1:-}" == --* ]]; do
   case "$1" in
     --self-test) self_test; exit ;;
@@ -260,7 +264,10 @@ else
     send POST "repos/$FULL/branches/$BRANCH/protection/enforce_admins" || die "enforce_admins was not turned on"
   fi
 fi
-if [[ -n "$DRY" ]]; then echo "$BRANCH would require: $(jq -r 'join(", ")' <<< "$WANT")"; exit; fi
+if [[ -n "$DRY" ]]; then
+  if [[ -z "$PLANNED" ]]; then echo "nothing to write: $BRANCH already requires $WANT"; fi
+  exit
+fi
 
 # Read it back: GitHub, or somebody else, may have left something different.
 get "repos/$FULL/branches/$BRANCH/protection" || die "$BRANCH is not protected after the write"

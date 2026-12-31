@@ -111,7 +111,7 @@ Configure repo settings via API BEFORE deploying workflows. Without this, `allow
 
 **Important:** a 409 Conflict from the Actions calls in Step 1 means the organization controls that setting. Its policy covers every repo in the organization, so do not change it: stop, show the user the error, and let them decide.
 
-**Step 1: before the workflows are deployed.** Run this as one script, so that an `exit` stops all of it.
+**Step 1: before the workflows are deployed.** Run this as one script, so that an `exit` stops all of it. On a repo that already has them, it turns off auto-merge, the approval by Actions and the Dependabot opt-in until Step 3; tell the user.
 
 ```bash
 OWNER="owner"
@@ -161,8 +161,8 @@ elif ! grep -q 'HTTP 404' "$DETECT_STDERR" \
 fi
 rm -f "$DETECT_STDERR"
 
-# Commit whose check-runs stand for "this repo's checks" (Step 1 discovery and the
-# Shipping reporter checks). Each use reads HEAD at that moment unless CHECK_SHA is
+# Commit whose check-runs stand for "this repo's checks" (the Shipping
+# reporter checks). Each use reads HEAD at that moment unless CHECK_SHA is
 # set. Jobs that run only on pull_request (commitlint, version-drift) never report
 # on a default-branch HEAD — set CHECK_SHA to a PR head for those.
 
@@ -315,13 +315,17 @@ In the same PR, write these names to `.github/required-checks.lock` (see B1c) an
 
 - List exactly the names in the lock. Pass each test check with `--test`, add the others (such as `version-drift`) at the end, and leave out the ones this repo does not have.
 - Nobody may edit the protection of the branch while it runs.
-- On an unprotected branch it applies helmet's defaults. On a protected branch, reviews and push restrictions always stay, and standard mode changes only the required checks. It stops if the branch requires a check that is not in your list; ask the user before you add or remove one. It also stops if the branch is protected but "Require status checks to pass" is off; the user turns that on in the branch's settings first.
+- On an unprotected branch it applies helmet's defaults. On a protected branch it writes only the required checks (in Shipping mode also `strict` and `enforce_admins`); it does not send reviews or push restrictions. It stops if the branch requires a check that is not in your list; ask the user before you add or remove one. It also stops if the branch is protected but "Require status checks to pass" is off; the user turns that on in the branch's settings first. A required check that is a commit status and not a check run also stops it, because it cannot see who reports that; set such a check by hand.
 - Add `--shipping` in Shipping mode. If the default branch has a `verify-*` skill, the script stops without it. It pins every check to GitHub Actions and turns on `strict` and `enforce_admins`.
 
 **Step 3: auto-merge, only in standard mode, after Step 2 succeeded.** Ask the user first. With it, a PR can merge as soon as its required checks pass, and GitHub Actions approves safe Dependabot PRs, which counts as a review. If the user says no, skip this step: the Dependabot workflow then only comments.
 
 ```bash
-OWNER="owner"; REPO="repo"
+[[ "<0 or 1>" == 0 ]] || { echo "error: only for SHIPPING_MODE 0, as in Step 1" >&2; exit 1; }
+# Continue only if Step 2 has nothing left to write. Use the same arguments as there.
+PLAN=$("$SKILL/scripts/protect-branch.sh" --dry-run --sha "$CHECK_SHA" \
+  --test "<test check name>" "$OWNER/$REPO" "commitlint" "Actions security" "Code security" "Dependency CVEs" "IaC misconfig") || exit 1
+if [[ "$PLAN" != *$'\n'"nothing to write: "* ]]; then echo "error: run Step 2 first" >&2; exit 1; fi
 # The variable comes last, because only "true" makes the workflow approve.
 gh api "repos/$OWNER/$REPO" -X PATCH -F allow_auto_merge=true --silent \
   && gh api "repos/$OWNER/$REPO/actions/permissions/workflow" -X PUT --silent \
