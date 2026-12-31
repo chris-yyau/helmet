@@ -221,7 +221,7 @@ if [ "$SHIPPING_MODE" = 1 ]; then
 fi
 
 # ── Repo settings (merge, branch cleanup) ──
-# Auto-merge is off until Step 2 turns it on after branch protection: without required
+# Auto-merge is off until Step 3 turns it on after branch protection: without required
 # checks, it would merge a PR at once. In Shipping mode it stays off.
 gh api "repos/$OWNER/$REPO" -X PATCH \
   -F allow_merge_commit=false \
@@ -239,12 +239,12 @@ gh api "repos/$OWNER/$REPO/actions/permissions" -X PUT \
   -f allowed_actions=selected -F enabled=true -F sha_pinning_required=true --silent \
   || { echo "error: Actions permissions PUT failed — on a 409 the organization decides: ask the user" >&2; exit 1; }
 
-# The Dependabot opt-in is off until Step 2 too. "false" also overrides an organization
+# The Dependabot opt-in is off until Step 3 too. "false" also overrides an organization
 # variable; deleting this one would not.
 gh variable set DEPENDABOT_AUTO_APPROVE --body false --repo "$OWNER/$REPO" \
   || { echo "ERROR: could not turn DEPENDABOT_AUTO_APPROVE off" >&2; exit 1; }
 
-# Workflows get a read-only token and may not approve PRs. Step 2 allows the approval in
+# Workflows get a read-only token and may not approve PRs. Step 3 allows the approval in
 # standard mode only: in Shipping mode, anything that merges on its own skips the verification.
 gh api "repos/$OWNER/$REPO/actions/permissions/workflow" -X PUT --silent \
   -f default_workflow_permissions=read -F can_approve_pull_request_reviews=false \
@@ -309,21 +309,30 @@ Show the user the list and let them confirm which checks become required, and wh
 In the same PR, write these names to `.github/required-checks.lock` (see B1c) and copy `scripts/check-required-checks.sh` from the root of this plugin (`../../scripts/` from this skill's folder) to `scripts/`. Push, wait for the checks, and set `CHECK_SHA` to the new head commit. Then run this with `--dry-run` first, show the user what it would write, and run it again without:
 
 ```bash
-case "<0 or 1>" in   # SHIPPING_MODE from Step 1
-  0) MODE=() ;;   # MODE=(--auto-merge) if the user agrees to it, see below
-  1) MODE=(--shipping) ;;
-  *) echo "error: set the mode that Step 1 used" >&2; exit 1 ;;
-esac
-"$SKILL/scripts/protect-branch.sh" --dry-run "${MODE[@]}" --sha "$CHECK_SHA" \
+"$SKILL/scripts/protect-branch.sh" --dry-run --sha "$CHECK_SHA" \
   --test "<test check name>" "$OWNER/$REPO" "commitlint" "Actions security" "Code security" "Dependency CVEs" "IaC misconfig"
 ```
 
 - List exactly the names in the lock. Pass each test check with `--test`, add the others (such as `version-drift`) at the end, and leave out the ones this repo does not have.
-- On an unprotected branch it applies helmet's defaults. On a protected branch, reviews and push restrictions always stay, and standard mode changes only the required checks. It stops if the branch requires a check that is not in your list; ask the user before you add or remove one.
-- `--auto-merge` turns on auto-merge and lets GitHub Actions approve safe Dependabot PRs. That approval counts as a review, also for rules that need one. Ask the user before you use it. If the organization does not allow the approval, the workflow only comments on the PRs.
-- `--shipping` is for Shipping mode. If the default branch has a `verify-*` skill, the script stops without it. It pins every check to GitHub Actions, turns on `enforce_admins` and leaves auto-merge off.
+- Nobody may edit the protection of the branch while it runs.
+- On an unprotected branch it applies helmet's defaults. On a protected branch, reviews and push restrictions always stay, and standard mode changes only the required checks. It stops if the branch requires a check that is not in your list; ask the user before you add or remove one. It also stops if the branch is protected but "Require status checks to pass" is off; the user turns that on in the branch's settings first.
+- Add `--shipping` in Shipping mode. If the default branch has a `verify-*` skill, the script stops without it. It pins every check to GitHub Actions and turns on `strict` and `enforce_admins`.
 
-**Step 3: verify, after that PR is merged.** Run the target repo's own copy of the drift check, because it reads the lock of the repo it is in:
+**Step 3: auto-merge, only in standard mode, after Step 2 succeeded.** Ask the user first. With it, a PR can merge as soon as its required checks pass, and GitHub Actions approves safe Dependabot PRs, which counts as a review. If the user says no, skip this step: the Dependabot workflow then only comments.
+
+```bash
+OWNER="owner"; REPO="repo"
+# The variable comes last, because only "true" makes the workflow approve.
+gh api "repos/$OWNER/$REPO" -X PATCH -F allow_auto_merge=true --silent \
+  && gh api "repos/$OWNER/$REPO/actions/permissions/workflow" -X PUT --silent \
+       -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true \
+  && gh variable set DEPENDABOT_AUTO_APPROVE --body true --repo "$OWNER/$REPO" \
+  || { echo "error: not finished; the commands before the failed one stay in force" >&2; exit 1; }
+```
+
+If a command fails, tell the user what is on now: auto-merge after the second or third command failed, and also the approval by Actions after the third failed. The Dependabot workflow then only comments. A 409 from the second command means the organization does not let Actions approve PRs: leave it like that and merge safe Dependabot PRs by hand. After any other error, run the block again, or turn all three off with the same commands and `false`.
+
+**Step 4: verify, after that PR is merged.** Run the target repo's own copy of the drift check, because it reads the lock of the repo it is in:
 
 ```bash
 gh api "repos/$OWNER/$REPO" --jq '{allow_merge_commit, allow_squash_merge, allow_rebase_merge, allow_update_branch, delete_branch_on_merge, allow_auto_merge}'
