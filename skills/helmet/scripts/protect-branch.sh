@@ -10,7 +10,9 @@
 #   --auto-merge  then turn on auto-merge and let Actions approve safe Dependabot PRs (never in Shipping mode)
 #   --dry-run     print the writes and change nothing
 # A branch without protection gets helmet's defaults. On a protected branch only the required checks
-# change (Shipping mode also turns on "strict" and enforce_admins), and no check is ever dropped.
+# change (Shipping mode also turns on "strict" and enforce_admins): each is pinned to the app that the lock
+# names, and the script stops rather than drop one. GitHub has no "write only if unchanged", so do not edit
+# the protection of the branch while this runs.
 set -euo pipefail
 unset GH_REPO # it would send the variable commands to another repo
 
@@ -88,6 +90,7 @@ self_test() {
   reset; expect "new protection" ok "$put" --sha s --test "$T" o/r lint
   reset; expect "dry run" ok "" --dry-run --auto-merge --sha s --test "$T" o/r lint
   reset; expect "auto-merge comes after protection" ok "$put
+variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r
 api repos/o/r/actions/permissions/workflow -X PUT {\"default_workflow_permissions\":\"read\",\"can_approve_pull_request_reviews\":true}
 api repos/o/r -X PATCH -F allow_auto_merge=true
 variable set DEPENDABOT_AUTO_APPROVE --body true --repo o/r" --auto-merge --sha s --test "$T" o/r lint
@@ -95,15 +98,20 @@ variable set DEPENDABOT_AUTO_APPROVE --body true --repo o/r" --auto-merge --sha 
   expect "failed protection stops before auto-merge" "protection was not applied" "" --auto-merge --sha s --test "$T" o/r lint
   reset; echo repos/o/r/actions/permissions/workflow > "$FX/fail"; echo 409 > "$FX/code"
   expect "the organization blocks approval" ok "$put
+variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r
 api repos/o/r -X PATCH -F allow_auto_merge=true
 variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r" --auto-merge --sha s --test "$T" o/r lint
   reset; echo allow_auto_merge=true > "$FX/fail"
   expect "a failure leaves the approval off" "auto-merge was not turned on" "$put
+variable set DEPENDABOT_AUTO_APPROVE --body false --repo o/r
 api repos/o/r/actions/permissions/workflow -X PUT {\"default_workflow_permissions\":\"read\",\"can_approve_pull_request_reviews\":true}" --auto-merge --sha s --test "$T" o/r lint
   reset; protected '[{"context":"bot","app_id":7}]'; lock "$T" bot
   expect "a protected branch only gets the new check" ok "api $P/required_status_checks -X PATCH {\"strict\":false,\"checks\":[{\"context\":\"bot\",\"app_id\":7},{\"context\":\"$T\",\"app_id\":15368}]}" --sha s --test "$T" o/r bot
-  reset; protected '[{"context":"lint","app_id":null}]'; lock lint
+  reset; protected '[{"context":"lint","app_id":15368}]'; lock lint
   expect "nothing to change" ok "" --sha s --test lint o/r
+  reset; protected '[{"context":"lint","app_id":null}]'; lock lint
+  expect "a check that any app may report is pinned" ok "api $P/required_status_checks -X PATCH {\"strict\":false,\"checks\":[{\"context\":\"lint\",\"app_id\":15368}]}" --sha s --test lint o/r
+  expect "a name with a line break" "line break" "$(cat "$FX/log")" --sha s --test $'lint\nlint' o/r
   reset; protected '[{"context":"lint","app_id":null},{"context":"old","app_id":null}]'
   expect "a live check is missing from the list" "old" "" --sha s --test "$T" o/r lint
   reset; echo '{"enforce_admins":{"enabled":true}}' > "$FX/prot"
@@ -169,7 +177,7 @@ done
 FULL=$1; shift
 WANT=$(names "${TESTS[@]}" "$@")
 jq -e 'all(test("\\S"))' <<< "$WANT" > /dev/null || die "a check name is empty"
-[[ "$(jq length <<< "$WANT")" -le $(($# + ${#TESTS[@]})) ]] || die "a check name has a line break"
+[[ "${TESTS[*]}$*" != *$'\n'* ]] || die "a check name has a line break"
 
 if [[ -n "$DRY" ]]; then echo "dry run: nothing is changed"; fi
 get "repos/$FULL" || die "$FULL does not exist or you cannot read it"
@@ -206,7 +214,7 @@ fi
 
 gh api "repos/$FULL/commits/$SHA/check-runs?per_page=100" --paginate > "$TMP/runs" || die "cannot read the check runs of $SHA"
 
-# Read this last: GitHub has no "write only if unchanged", so keep the time until the write short.
+# Read this last, to keep the time until the write short.
 if get "repos/$FULL/branches/$BRANCH/protection"; then
   jq -e .required_status_checks <<< "$BODY" > /dev/null \
     || die "$BRANCH is protected but requires no checks; turn on \"Require status checks to pass\" in its settings, then run this again"
@@ -231,9 +239,7 @@ REPINNED=$(jq -r --argjson ids "$IDS" 'map(select(.app_id != -1 and $ids[.contex
 MISSING=$(jq -r --argjson ids "$IDS" '. - ($ids | keys) | join(", ")' <<< "$WANT")
 [[ -z "$MISSING" ]] || die "these did not run on $SHA in the app that the lock names: $MISSING"
 
-CHECKS=$(jq -c --argjson live "$LIVE" --argjson ids "$IDS" --arg ship "$SHIPPING" '
-  (if $ship == "" then $live else [] end) as $keep
-  | $keep + (. - ($keep | map(.context)) | map({context: ., app_id: $ids[.]})) | sort_by(.context)' <<< "$WANT")
+CHECKS=$(jq -c --argjson ids "$IDS" 'map({context: ., app_id: $ids[.]})' <<< "$WANT")
 RULE=$(jq -nc --argjson strict "$STRICT" --argjson checks "$CHECKS" '{strict: $strict, checks: $checks}')
 
 if [[ "$LIVE" == '[]' && -z "$ENFORCED" ]]; then
@@ -253,6 +259,7 @@ echo "$BRANCH requires: $(jq -r 'join(", ")' <<< "$WANT")"
 if [[ -z "$AUTO_MERGE" ]]; then exit; fi
 if [[ -n "$SHIPPING" ]]; then echo "auto-merge: left off (Shipping mode)"; exit; fi
 echo "note: with --auto-merge, GitHub Actions approves safe Dependabot PRs, and that counts as a review"
+write variable set DEPENDABOT_AUTO_APPROVE --body false --repo "$FULL" || die "DEPENDABOT_AUTO_APPROVE was not turned off first"
 APPROVE='{"default_workflow_permissions":"read","can_approve_pull_request_reviews":true}'
 ALLOWED=true
 if ! send PUT "repos/$FULL/actions/permissions/workflow" "$APPROVE" 2> "$TMP/err"; then

@@ -244,16 +244,13 @@ gh api "repos/$OWNER/$REPO/actions/permissions" -X PUT \
 gh variable set DEPENDABOT_AUTO_APPROVE --body false --repo "$OWNER/$REPO" \
   || { echo "ERROR: could not turn DEPENDABOT_AUTO_APPROVE off" >&2; exit 1; }
 
+# Workflows get a read-only token and may not approve PRs. Step 2 allows the approval in
+# standard mode only: in Shipping mode, anything that merges on its own skips the verification.
+gh api "repos/$OWNER/$REPO/actions/permissions/workflow" -X PUT --silent \
+  -f default_workflow_permissions=read -F can_approve_pull_request_reviews=false \
+  || { echo "ERROR: could not set workflow permissions — on a 409 the organization decides: ask the user" >&2; exit 1; }
+
 if [ "$SHIPPING_MODE" = 1 ]; then
-  # No workflow may approve PRs: anything that merges on its own skips Shipping's
-  # verification.
-  gh api "repos/$OWNER/$REPO/actions/permissions/workflow" -X PUT --input - >/dev/null <<'EOF' \
-    || { echo "ERROR: could not set workflow permissions (Shipping mode)" >&2; exit 1; }
-{
-  "default_workflow_permissions": "read",
-  "can_approve_pull_request_reviews": false
-}
-EOF
   # Removing the workflow does not cancel auto-merge already queued on an open
   # PR; such a PR would still merge on green checks without Shipping verification.
   # Fail closed at the list limit: an unseen PR may still have auto-merge queued.

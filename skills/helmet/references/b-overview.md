@@ -60,7 +60,7 @@ A repo that lands PRs through Cursor Cloud Shipping needs a stricter Phase B tha
 | Area | Standard mode | Shipping mode |
 |------|---------------|---------------|
 | Dependabot auto-merge (B1b workflow permissions, component L) | Deploy `dependabot-auto-merge.yml`; probe approval, set `DEPENDABOT_AUTO_APPROVE` | Do **not** deploy it (remove it if present). Set `allow_auto_merge: false` and `can_approve_pull_request_reviews: false`, set `DEPENDABOT_AUTO_APPROVE` to `false`, cancel auto-merge queued on open PRs. `dependabot.yml` stays — its PRs land like any other |
-| Branch protection (B1b) | `enforce_admins: false`, `contexts` | `enforce_admins: true`, `strict: true`, `checks` pinned to `app_id` 15368 |
+| Branch protection (B1b) | New protection: `enforce_admins: false`, `strict: true`. Existing protection keeps both. `checks` pinned to the app that the lock names | `enforce_admins: true`, `strict: true`, `checks` pinned to `app_id` 15368 |
 | Preconditions | — | Repo is private, and every `.required` entry in `.github/required-checks.lock` has `source_app: github-actions`. Helmet **reports** a violation and stops; it never flips visibility or drops a check on its own |
 | Admin Bypass Audit | Deploy | Optional — with `enforce_admins: true` an admin cannot bypass (see P) |
 | Verify skill | — | Listed as a manual step (below) |
