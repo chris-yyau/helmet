@@ -269,6 +269,7 @@ fi
 
 # Allowlist: github-owned always + specific third-party patterns
 # (Shipping mode: hmarr/auto-approve-action@* is dropped — nothing there may approve PRs)
+set -o pipefail   # a jq failure must stop the script too
 jq --arg ship "$SHIPPING_MODE" \
   'if $ship == "1" then .patterns_allowed -= ["hmarr/auto-approve-action@*"] else . end' <<'EOF' \
   | gh api "repos/$OWNER/$REPO/actions/permissions/selected-actions" -X PUT --input - \
@@ -286,6 +287,7 @@ jq --arg ship "$SHIPPING_MODE" \
   ]
 }
 EOF
+echo "SHIPPING_MODE=$SHIPPING_MODE (Step 3 needs this value)"
 ```
 
 Add patterns for any additional third-party actions the repo uses (e.g., `anchore/sbom-action@*`, `aquasecurity/trivy-action@*`, `codecov/codecov-action@*`).
@@ -321,7 +323,8 @@ In the same PR, write these names to `.required` in `.github/required-checks.loc
 **Step 3: auto-merge, only in standard mode, after Step 2 succeeded.** Ask the user first. With it, a PR can merge as soon as its required checks pass, and GitHub Actions approves safe Dependabot PRs, which counts as a review. If the user says no, skip this step: the Dependabot workflow then only comments.
 
 ```bash
-[[ "<0 or 1>" == 0 ]] || { echo "error: only for SHIPPING_MODE 0, as in Step 1" >&2; exit 1; }
+SHIPPING_MODE="<the value that Step 1 printed last>"
+[[ "$SHIPPING_MODE" == 0 ]] || { echo "error: only in standard mode (SHIPPING_MODE=0)" >&2; exit 1; }
 # Continue only if Step 2 has nothing left to write. Use the same arguments as there.
 PLAN=$("$SKILL/scripts/protect-branch.sh" --dry-run --sha "$CHECK_SHA" \
   --test "<test check name>" "$OWNER/$REPO" "commitlint" "Actions security" "Code security" "Dependency CVEs" "IaC misconfig") || exit 1
@@ -331,10 +334,18 @@ gh api "repos/$OWNER/$REPO" -X PATCH -F allow_auto_merge=true --silent \
   && gh api "repos/$OWNER/$REPO/actions/permissions/workflow" -X PUT --silent \
        -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true \
   && gh variable set DEPENDABOT_AUTO_APPROVE --body true --repo "$OWNER/$REPO" \
-  || { echo "error: not finished; the commands before the failed one stay in force" >&2; exit 1; }
+  || echo "a command failed" >&2
+# A command that reports an error can still have changed its setting: only the read-back counts.
+DONE=1
+show() { local v; v=$(gh api "$2" --jq "$3") || v=UNKNOWN; echo "$1: $v"; [[ "$v" == "$4" ]] || DONE=0; }
+show "auto-merge" "repos/$OWNER/$REPO" .allow_auto_merge true
+show "approval by Actions, workflow token" "repos/$OWNER/$REPO/actions/permissions/workflow" \
+  '"\(.can_approve_pull_request_reviews), \(.default_workflow_permissions)"' "true, read"
+show "DEPENDABOT_AUTO_APPROVE" "repos/$OWNER/$REPO/actions/variables/DEPENDABOT_AUTO_APPROVE" .value true
+[[ "$DONE" == 1 ]] || { echo "error: not finished; the lines above show what is on now" >&2; exit 1; }
 ```
 
-If a command fails, tell the user what is on now: auto-merge after the second or third command failed, and also the approval by Actions after the third failed. The Dependabot workflow then only comments. A 409 from the second command means the organization does not let Actions approve PRs: leave it like that and merge safe Dependabot PRs by hand. After any other error, run the block again, or turn all three off with the same commands and `false`.
+If it is not finished, tell the user what these lines show, and do not treat `UNKNOWN` as off. The Dependabot workflow approves and merges only when `DEPENDABOT_AUTO_APPROVE` is `true`. A 409 from the second command means the organization does not let Actions approve PRs: leave it like that and merge safe Dependabot PRs by hand. After any other error, run the block again, or turn all three off with the same commands and `false`.
 
 **Step 4: verify, after that PR is merged.** Run the target repo's own copy of the drift check, because it reads the lock of the repo it is in:
 
@@ -467,12 +478,15 @@ done
 
 ### B4b. Retrofit Required Checks (existing helmet-onboarded repos)
 
-Pure branch-protection update — no code change, no PR. Use when an existing
+Branch-protection update without a code change; only a repo with a lock also needs a PR (see below). Use when an existing
 repo deployed helmet's `security.yml` but the scanners aren't required-checks.
 Idempotent: re-adds existing required checks unchanged.
 
 The PATCH sends `checks`, not `contexts`: live pins stay as they are, and an added
 scanner is pinned to GitHub Actions (app_id 15368).
+
+If the repo has a `.github/required-checks.lock`, open a PR there that moves each added
+scanner to `.required` (see B1c). Until then, its drift check reports a difference.
 
 **Shipping-mode repos** (a `verify-*` skill on the default branch, detected as
 B1b does): a repo with a required check
@@ -564,12 +578,13 @@ for full in "${REPOS[@]}"; do
   # Apply (PATCH preserves other branch-protection settings; we propagate the
   # current strict value so an intentional `strict: false` repo isn't silently
   # changed). Echo a per-repo ❌ on failure so fleet runs surface errors
-  # instead of relying on stderr being noticed. A live check keeps its app (-1 =
-  # any app); an added scanner is pinned to GitHub Actions.
+  # instead of relying on stderr being noticed. Every live check is sent back with its
+  # app (-1 = any app), also when two apps must report the same name; an added scanner
+  # is pinned to GitHub Actions.
   if ! jq -nc --argjson contexts "$MERGED" --argjson strict "$STRICT_CUR" --argjson live "$CURRENT" --argjson prot "$PROT_RAW" '
-        {strict: $strict, checks: ($contexts | map(. as $name | {context: ., app_id:
-          (if ($live | index($name)) == null then 15368
-           else ([$prot.checks[]? | select(.context == $name) | .app_id][0] // -1) end)}))}' \
+        (($prot.checks // []) | map({context, app_id: (.app_id // -1)})) as $kept
+        | {strict: $strict, checks: ($kept + ($contexts - ($kept | map(.context))
+            | map({context: ., app_id: (if IN($live[]) then -1 else 15368 end)})))}' \
        | gh api "repos/$full/branches/$DEFAULT_BRANCH/protection/required_status_checks" \
            -X PATCH --input - --jq '{strict, contexts}'; then
     echo "  ❌ PATCH failed for $full"
