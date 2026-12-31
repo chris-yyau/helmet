@@ -307,7 +307,7 @@ gh api repos/OWNER/REPO/actions/permissions/selected-actions -X PUT \
   --input - <<'EOF'
 {
   "github_owned_allowed": true,
-  "verified_creator_allowed": false,
+  "verified_allowed": false,
   "patterns_allowed": [
     "step-security/harden-runner@*",
     "ossf/scorecard-action@*",

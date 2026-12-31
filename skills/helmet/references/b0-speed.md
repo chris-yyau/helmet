@@ -68,7 +68,7 @@ With a path filter job (`filter`, output `code`; also in `advisory`), the shards
 - `test-shard`: `needs: filter` and `if: needs.filter.outputs.code == 'true'`
 - `test`: `needs: [filter, test-shard]`, pass `FILTER` (`needs.filter.result`) and `CODE` (`needs.filter.outputs.code`) too, and replace the first `test` line with `case "$FILTER/$CODE/$SHARDS" in success/false/skipped) exit 0 ;; success/true/success) ;; *) exit 1 ;; esac`
 
-- **Use the whole runner first.** Playwright and some others default to one worker on a 2-core runner. Measure two workers on two threads before adding shards: a worker is free, a shard repeats setup.
+- **Use the whole runner first.** Playwright and some others default to one worker on a 2-core runner. Before you add shards, try two workers on the real runner, because a shard repeats the setup and a worker does not. Count timeouts and retries too: in one repo two workers cut about 15% but caused at least one timeout in every run. If they appear, go back to one worker.
 - **Pick the count from measured time.** A runner cannot split some pieces (a test file; with Playwright's `fullyParallel`, one test or serial group). Every shard needs at least one, because some runners fail on an empty shard, and the slowest one is the floor. Add a shard only while the measured time still falls by more than the extra setup is worth.
 - **Shards are assigned before runtime skips.** A spec that skips itself on most browsers looks like work but is not, so one shard can end up with all of it. Look at the times per shard.
 - **Path-filter in a job before the matrix**, not inside each shard, or a docs-only PR boots every shard to do nothing.

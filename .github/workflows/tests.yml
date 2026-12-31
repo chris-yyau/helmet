@@ -52,6 +52,8 @@ jobs:
         run: ./scripts/check-pin-staleness.sh --self-test
       - name: CI timing self-test
         run: ./skills/helmet/scripts/ci-timing.sh --self-test
+      - name: Branch protection self-test (fake gh, no network)
+        run: ./skills/helmet/scripts/protect-branch.sh --self-test
 
   commitlint:
     runs-on: ubuntu-latest

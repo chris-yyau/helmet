@@ -105,11 +105,13 @@ cd /path/to/repo  # <- Replace with the actual repository path
 ls package.json pyproject.toml go.mod Cargo.toml Package.swift build.gradle.kts pom.xml 2>/dev/null
 ```
 
-### B1b. Configure Repo Settings (before deploying workflows)
+### B1b. Configure Repo Settings
 
 Configure repo settings via API BEFORE deploying workflows. Without this, `allowed_actions: "local_only"` causes silent `startup_failure` on all workflows using external actions.
 
-**Important:** If the org controls Actions permissions, repo-level API calls return 409 Conflict. Check org-level first: `gh api orgs/ORG/actions/permissions/selected-actions`. If org-level is set, modify it there instead of per-repo.
+**Important:** a 409 Conflict from the Actions calls in Step 1 means the organization controls that setting. Its policy covers every repo in the organization, so do not change it: stop, show the user the error, and let them decide.
+
+**Step 1: before the workflows are deployed.** Run this as one script, so that an `exit` stops all of it.
 
 ```bash
 OWNER="owner"
@@ -218,39 +220,33 @@ if [ "$SHIPPING_MODE" = 1 ]; then
   fi
 fi
 
-# ── Repo settings (merge, auto-merge, branch cleanup) ──
+# ── Repo settings (merge, branch cleanup) ──
+# Auto-merge is off until Step 2 turns it on after branch protection: without required
+# checks, it would merge a PR at once. In Shipping mode it stays off.
 gh api "repos/$OWNER/$REPO" -X PATCH \
   -F allow_merge_commit=false \
   -F allow_squash_merge=true \
   -F allow_rebase_merge=false \
   -F allow_update_branch=true \
   -F delete_branch_on_merge=true \
-  -F allow_auto_merge="$([ "$SHIPPING_MODE" = 1 ] && printf false || printf true)" \
+  -F allow_auto_merge=false \
   --silent \
   || { echo "error: repo settings PATCH failed — stopping before anything else is configured" >&2; exit 1; }
 
 # ── Actions permissions ──
 # Set to "selected" — allows github-owned + specific third-party
 gh api "repos/$OWNER/$REPO/actions/permissions" -X PUT \
-  -f allowed_actions=selected -F enabled=true -F sha_pinning_required=true
+  -f allowed_actions=selected -F enabled=true -F sha_pinning_required=true --silent \
+  || { echo "error: Actions permissions PUT failed — on a 409 the organization decides: ask the user" >&2; exit 1; }
 
-# Workflow permissions: try to enable "Allow GitHub Actions to create and
-# approve PRs" (default is false). Required for `dependabot-auto-merge.yml`'s
-# `hmarr/auto-approve-action` step to post the approving review that satisfies
-# branch protection's required_pull_request_reviews. If this returns 409
-# Conflict an enterprise admin has disabled GitHub Actions PR approval at the
-# enterprise level — that's fine, the workflow falls back to annotate-only
-# mode (the script handles this branch explicitly below; other failure modes
-# like auth/network/typo errors abort the script instead of silently falling
-# through).
-#
-# Value comparison in the workflow's `if:` is case-sensitive — the var must
-# be the exact string `true` to enable approve+auto-merge.
-PUT_STDERR=$(mktemp)
-trap 'rm -f "$PUT_STDERR"' EXIT
+# The Dependabot opt-in is off until Step 2 too. "false" also overrides an organization
+# variable; deleting this one would not.
+gh variable set DEPENDABOT_AUTO_APPROVE --body false --repo "$OWNER/$REPO" \
+  || { echo "ERROR: could not turn DEPENDABOT_AUTO_APPROVE off" >&2; exit 1; }
+
 if [ "$SHIPPING_MODE" = 1 ]; then
-  # Shipping mode: no workflow may approve PRs, and the auto-merge opt-in must
-  # be gone — anything that merges on its own skips Shipping's verification.
+  # No workflow may approve PRs: anything that merges on its own skips Shipping's
+  # verification.
   gh api "repos/$OWNER/$REPO/actions/permissions/workflow" -X PUT --input - >/dev/null <<'EOF' \
     || { echo "ERROR: could not set workflow permissions (Shipping mode)" >&2; exit 1; }
 {
@@ -258,15 +254,6 @@ if [ "$SHIPPING_MODE" = 1 ]; then
   "can_approve_pull_request_reviews": false
 }
 EOF
-  DEL_STDERR=$(mktemp)
-  if ! gh variable delete DEPENDABOT_AUTO_APPROVE --repo "$OWNER/$REPO" 2>"$DEL_STDERR" \
-     && ! grep -qE "404|Not Found|not found" "$DEL_STDERR"; then
-    echo "ERROR: failed to clear DEPENDABOT_AUTO_APPROVE (Shipping mode):" >&2
-    cat "$DEL_STDERR" >&2
-    rm -f "$DEL_STDERR"
-    exit 1
-  fi
-  rm -f "$DEL_STDERR"
   # Removing the workflow does not cancel auto-merge already queued on an open
   # PR; such a PR would still merge on green checks without Shipping verification.
   # Fail closed at the list limit: an unseen PR may still have auto-merge queued.
@@ -281,43 +268,6 @@ EOF
       || { echo "ERROR: could not cancel auto-merge on #$n" >&2; exit 1; }
   done
   echo "Dependabot auto-merge: OFF (Shipping mode — do not deploy dependabot-auto-merge.yml)"
-elif gh api "repos/$OWNER/$REPO/actions/permissions/workflow" -X PUT \
-     --input - >/dev/null 2>"$PUT_STDERR" <<'EOF'
-{
-  "default_workflow_permissions": "read",
-  "can_approve_pull_request_reviews": true
-}
-EOF
-then
-  # PUT succeeded → repo CAN have GitHub Actions approve PRs → opt in.
-  gh variable set DEPENDABOT_AUTO_APPROVE --body "true" --repo "$OWNER/$REPO"
-  echo "Dependabot auto-merge: OPTED IN (full hmarr + auto-merge workflow)"
-elif grep -qE "409|Conflict|not allow|not permit|disabled" "$PUT_STDERR"; then
-  # PUT explicitly rejected by org/enterprise policy → annotate-only mode.
-  # ALSO unset any pre-existing DEPENDABOT_AUTO_APPROVE so re-running the
-  # setup on a previously-opted-in repo correctly downgrades to annotate-only
-  # if the policy changed (idempotent re-run). Tolerate "not found" (404)
-  # but surface real errors (auth/network) so a failed delete cannot silently
-  # leave stale opt-in state on a repo that's now enterprise-blocked.
-  DEL_STDERR=$(mktemp)
-  if gh variable delete DEPENDABOT_AUTO_APPROVE --repo "$OWNER/$REPO" 2>"$DEL_STDERR"; then
-    : # deleted successfully
-  elif grep -qE "404|Not Found|not found" "$DEL_STDERR"; then
-    : # variable didn't exist → nothing to clear, idempotent no-op
-  else
-    echo "ERROR: failed to clear DEPENDABOT_AUTO_APPROVE for annotate-only mode:" >&2
-    cat "$DEL_STDERR" >&2
-    rm -f "$DEL_STDERR"
-    exit 1
-  fi
-  rm -f "$DEL_STDERR"
-  echo "Dependabot auto-merge: ANNOTATE-ONLY (enterprise blocks GitHub Actions PR approval; safe bumps merged manually)"
-else
-  # Any OTHER failure (auth, network, typo'd OWNER/REPO, unknown server error)
-  # is a real error — surface it instead of silently treating as annotate-only.
-  echo "ERROR: gh api PUT actions/permissions/workflow failed for unexpected reason:" >&2
-  cat "$PUT_STDERR" >&2
-  exit 1
 fi
 
 # Allowlist: github-owned always + specific third-party patterns
@@ -328,7 +278,7 @@ jq --arg ship "$SHIPPING_MODE" \
   || { echo "error: selected-actions allowlist PUT failed" >&2; exit 1; }
 {
   "github_owned_allowed": true,
-  "verified_creator_allowed": false,
+  "verified_allowed": false,
   "patterns_allowed": [
     "step-security/harden-runner@*",
     "ossf/scorecard-action@*",
@@ -339,156 +289,59 @@ jq --arg ship "$SHIPPING_MODE" \
   ]
 }
 EOF
-
-# ── Branch protection (required for safe auto-merge) ──
-# Without this, auto-merge merges PRs immediately without waiting for CI.
-# IMPORTANT: Run this AFTER deploying workflows and triggering at least one run.
-# GitHub requires a check to have at least one recorded run before accepting it as required.
-
-# Step 1: Discover actual check names from a recent workflow run.
-# GitHub uses the `name:` field as the check name; falls back to the job key if no name is set.
-ALL_CHECKS=$(gh api "repos/$OWNER/$REPO/commits/${CHECK_SHA:-$(git rev-parse HEAD)}/check-runs" \
-  --jq '.check_runs[].name' | sort -u)
-echo "Discovered checks:"
-echo "$ALL_CHECKS"
-
-# Step 2: Categorize checks.
-# Default policy: test + lint + security scanners → required; external AI bots → advisory.
-# Required (recommended baseline):
-#   - Test/lint:   "test", "test (ubuntu-latest)", "commitlint", "version-drift"
-#   - Security:    "Actions security" (zizmor), "Code security" (semgrep),
-#                  "Dependency CVEs" (trivy), "IaC misconfig" (checkov)
-# Advisory (recommended NOT required):
-#   - External AI: "CodeRabbit", "Greptile Review", "cubic · AI code reviewer"
-#                  (third-party availability — making them required causes
-#                  PRs to hang when the service is slow/unavailable)
-#   - "CodeScene": treated as advisory by convention (architectural signal,
-#                  not a correctness gate)
-#
-# Why scanners are required by default (added 2026-05-07):
-# Without scanners as required checks, a Dependabot bump of a vulnerable
-# npm/pip dep can merge on `test` pass alone — Trivy can flag the CVE on the
-# PR but it doesn't block merge unless required. Same applies to manual
-# clicks of "Enable auto-merge" on a Dependabot PR with a failing scanner.
-# Skipped jobs (helmet's job-level `if:` skip pattern in security.yml) still
-# count as passing, so requiring these does not introduce false-positive
-# blockage on PRs that don't touch security-relevant files.
-#
-# Present the discovered list to the user for confirmation before applying.
-# User confirms which checks should be required.
-
-# Step 3: Apply via API.
-# Build the contexts JSON array from confirmed required checks using jq (handles escaping).
-#
-# The security scanner names are identical across all helmet-onboarded repos.
-# The TEST names are not — they are whatever this repo's test jobs are called
-# ("test (ubuntu-latest)", "coverage", "shell-tests", "unit", …). Do NOT copy
-# the scanner line and leave the test names off: that yields a repo whose
-# merge gate requires lint and scanners and NO TEST AT ALL, which is
-# internally consistent and therefore invisible to surfaces (a)-(d).
-# That exact omission is what surface (e) now catches — see below.
-# Replace TEST_CHECKS below with this repo's actual test check names from the
-# Step 1 discovery — e.g. ("test (ubuntu-latest)" "test (macos-latest)"), or
-# ("coverage" "shell-tests"), or whatever `ALL_CHECKS` actually printed.
-TEST_CHECKS=("<test check name>" "<test check name>")
-
-CONTEXTS=$(jq -nc '$ARGS.positional' --args \
-  "${TEST_CHECKS[@]}" \
-  "commitlint" \
-  "Actions security" "Code security" "Dependency CVEs" "IaC misconfig")
-
-# Fail closed BEFORE mutating branch protection, not just after via the
-# post-hoc full audit below. Two checks:
-#   1. The placeholder above was never replaced — the API would then receive
-#      duplicate literal "<test check name>" contexts and zero real test
-#      checks, so a solo repo's merge gate would silently require lint and
-#      scanners and NO TEST AT ALL.
-#   2. CONTEXTS doesn't match .github/required-checks.lock's required names
-#      (when the lock already exists — first-time onboarding has no lock
-#      yet, so skip this half when the file is absent) — catching a
-#      transposed/misspelled test name before it reaches the server instead
-#      of discovering it only when surface (b) reports drift afterward.
-#   Empty counts as unreplaced. `TEST_CHECKS=()` produces no lines for the
-#   placeholder grep to match, and check 2 is skipped entirely when the lock is
-#   absent — so on FIRST-TIME onboarding, the one run with no lock to fall back
-#   on, an empty array would clear both halves and write a gate of lint plus
-#   scanners and no test. Check the length before the contents.
-if (( ${#TEST_CHECKS[@]} == 0 )); then
-  echo "error: TEST_CHECKS is empty — set this repo's actual test check names from the Step 1 discovery before applying" >&2
-  exit 1
-fi
-if printf '%s\n' "${TEST_CHECKS[@]}" | grep -Eqx '<test check name>|[[:space:]]*'; then
-  echo "error: TEST_CHECKS contains the placeholder or a blank entry — replace with this repo's actual test check names from Step 1 before applying" >&2
-  exit 1
-fi
-# Resolve the repo root here — it is not defined anywhere else in this flow.
-# Left undefined, `"$REPO_ROOT/.github/..."` expands to `/.github/...`, the
-# -f test is false, and this entire lock-vs-CONTEXTS check silently skips
-# right before branch protection is overwritten. Fail closed if git cannot
-# resolve it rather than falling through to an unchecked PUT.
-REPO_ROOT=$(git rev-parse --show-toplevel) || {
-  echo "error: cannot resolve repo root — refusing to apply branch protection unchecked" >&2
-  exit 1
-}
-if [[ -f "$REPO_ROOT/.github/required-checks.lock" ]]; then
-  LOCK_NAMES=$(jq -r '.required[].name' "$REPO_ROOT/.github/required-checks.lock" | LC_ALL=C sort)
-  CONTEXT_NAMES=$(jq -r '.[]' <<<"$CONTEXTS" | LC_ALL=C sort)
-  if [[ "$LOCK_NAMES" != "$CONTEXT_NAMES" ]]; then
-    echo "error: CONTEXTS does not match .github/required-checks.lock's required names — reconcile before applying:" >&2
-    diff <(echo "$LOCK_NAMES") <(echo "$CONTEXT_NAMES") >&2
-    exit 1
-  fi
-fi
-
-if [ "$SHIPPING_MODE" = 1 ]; then
-  # The preconditions checked every name required before this run. This covers
-  # names Step 2 newly confirmed (e.g. first onboarding, no lock yet), so re-read
-  # the reporters now — workflows have run since the precondition snapshot. A stop
-  # here leaves only the Shipping-correct settings above applied; fix and re-run.
-  REPORTED=$(gh api --paginate "repos/$OWNER/$REPO/commits/${CHECK_SHA:-$(git rev-parse HEAD)}/check-runs" \
-      --jq '.check_runs[] | select(.app.id == 15368) | .name') \
-    || { echo "error: cannot read check-runs to confirm reporters" >&2; exit 1; }
-  REPORTED=$(LC_ALL=C sort -u <<<"$REPORTED")
-  MISSING=$(jq -r '.[]' <<<"$CONTEXTS" | LC_ALL=C sort -u | LC_ALL=C comm -23 - <(printf '%s\n' "$REPORTED"))
-  [ -z "$MISSING" ] || {
-    echo "error: Shipping mode pins checks to GitHub Actions, but it did not report these on ${CHECK_SHA:-HEAD}:" >&2
-    printf '%s\n' "$MISSING" >&2
-    exit 1
-  }
-  # enforce_admins on, and every check pinned to GitHub Actions (app_id 15368).
-  jq -n --argjson ctx "$CONTEXTS" \
-    '{required_status_checks:{strict:true,contexts:[],checks:($ctx | map({context:., app_id:15368}))},enforce_admins:true,required_pull_request_reviews:null,restrictions:null}' \
-    | gh api "repos/$OWNER/$REPO/branches/$DEFAULT_BRANCH/protection" -X PUT --input - \
-    || { echo "error: Shipping branch protection PUT failed — enforce_admins/app_id not applied" >&2; exit 1; }
-else
-  jq -n --argjson ctx "$CONTEXTS" \
-    '{required_status_checks:{strict:true,contexts:$ctx},enforce_admins:false,required_pull_request_reviews:null,restrictions:null}' \
-    | gh api "repos/$OWNER/$REPO/branches/$DEFAULT_BRANCH/protection" -X PUT --input -
-fi
-
-# ── Verify ──
-# Shipping mode: also run the Verify block in the "Shipping Mode" section.
-gh api "repos/$OWNER/$REPO" --jq '{allow_merge_commit, allow_squash_merge, allow_rebase_merge, allow_update_branch, delete_branch_on_merge, allow_auto_merge}'
-gh api "repos/$OWNER/$REPO/actions/permissions" --jq '{allowed_actions, sha_pinning_required}'
-gh api "repos/$OWNER/$REPO/branches/$DEFAULT_BRANCH/protection/required_status_checks" --jq '{strict, contexts}'
-
-# Confirm nothing was left out of the gate. Surface (e) fails (exit 1) and
-# names any pull_request-triggered job that is in neither .required nor
-# .advisory — which is how a repo silently ends up requiring zero tests.
-# Run the FULL check, not --local-only: surface (b) is what compares the lock
-# against the contexts just written above, so skipping it would pass a repo
-# whose lock lists the test job while branch protection omits it.
-./scripts/check-required-checks.sh
 ```
 
 Add patterns for any additional third-party actions the repo uses (e.g., `anchore/sbom-action@*`, `aquasecurity/trivy-action@*`, `codecov/codecov-action@*`).
+
+**Step 2: after the workflows have run on a PR.** GitHub accepts a check as required only after it has run once. Use the PR's head commit: some checks (commitlint, version-drift) never run on the default branch.
+
+```bash
+SKILL="/path/to/skills/helmet"   # the base directory of this skill
+OWNER="owner"; REPO="repo"
+CHECK_SHA="<head commit of the PR>"
+RUNS=$(gh api "repos/$OWNER/$REPO/commits/$CHECK_SHA/check-runs?per_page=100" --paginate --jq '.check_runs[].name') \
+  || { echo "error: cannot read the check runs of $CHECK_SHA" >&2; exit 1; }
+sort -u <<<"$RUNS"
+```
+
+Show the user the list and let them confirm which checks become required:
+
+- **Required by default:** the repo's test checks, `commitlint` and `version-drift` if the repo has them, and the four scanners: `Actions security` (zizmor), `Code security` (semgrep), `Dependency CVEs` (trivy), `IaC misconfig` (checkov). Test names differ per repo (`test (ubuntu-latest)`, `coverage`, `unit`, …). Without the scanners, a Dependabot PR with a known CVE can merge when only the tests pass. A scanner job that is skipped counts as passed, so it does not block other PRs.
+- **Advisory by default:** external AI reviewers (CodeRabbit, Greptile, cubic), because a PR waits forever when the service is down, and CodeScene.
+
+In the same PR, write these names to `.github/required-checks.lock` (see B1c) and copy `scripts/check-required-checks.sh` from the root of this plugin (`../../scripts/` from this skill's folder) to `scripts/`. Push, wait for the checks, and set `CHECK_SHA` to the new head commit. Then run this with `--dry-run` first, show the user what it would write, and run it again without:
+
+```bash
+case "<0 or 1>" in   # SHIPPING_MODE from Step 1
+  0) MODE=--auto-merge ;;
+  1) MODE=--shipping ;;
+  *) echo "error: set the mode that Step 1 used" >&2; exit 1 ;;
+esac
+"$SKILL/scripts/protect-branch.sh" --dry-run "$MODE" --sha "$CHECK_SHA" \
+  --test "<test check name>" "$OWNER/$REPO" "commitlint" "Actions security" "Code security" "Dependency CVEs" "IaC misconfig"
+```
+
+- List exactly the names in the lock. Pass each test check with `--test`, add the others (such as `version-drift`) at the end, and leave out the ones this repo does not have.
+- On an unprotected branch it applies helmet's defaults. On a protected branch it changes only the required checks: reviews, push restrictions and admin enforcement stay. It stops if the branch requires a check that is not in your list; ask the user before you add or remove one.
+- `--auto-merge` turns on auto-merge and lets GitHub Actions approve safe Dependabot PRs. That approval counts as a review, also for rules that need one. Ask the user before you use it. If the organization does not allow the approval, the workflow only comments on the PRs.
+- `--shipping` is for Shipping mode. If the default branch has a `verify-*` skill, the script stops without it. It pins every check to GitHub Actions, turns on `enforce_admins` and leaves auto-merge off.
+
+**Step 3: verify, after that PR is merged.** Run the target repo's own copy of the drift check, because it reads the lock of the repo it is in:
+
+```bash
+gh api "repos/$OWNER/$REPO" --jq '{allow_merge_commit, allow_squash_merge, allow_rebase_merge, allow_update_branch, delete_branch_on_merge, allow_auto_merge}'
+gh api "repos/$OWNER/$REPO/actions/permissions" --jq '{allowed_actions, sha_pinning_required}'
+./scripts/check-required-checks.sh --strict-remote
+```
+
+It must exit 0. Surface (e) names every PR job that is in neither `.required` nor `.advisory`. One exception: if none of the required checks runs on the default branch, `[c]` reports drift because it cannot see who reports them. Tell the user that this part is not verified. In Shipping mode, also run the Verify block in "Shipping Mode".
 
 **Branch protection notes:**
 - `strict: true` requires the PR branch to be up-to-date with main before merging (works with `allow_update_branch`)
 - **Job name resolution:** GitHub uses the `name:` field if present, otherwise the YAML job key. Example: a job key `zizmor` with `name: Actions security` appears as "Actions security" in status checks. Always verify with `gh api "repos/$OWNER/$REPO/commits/<sha>/check-runs" --jq '.check_runs[].name' | sort -u`
 - **Required check prerequisite:** each check must have at least one recorded run on the repository for GitHub to accept it as a required check. Run workflows at least once before setting protection
 - `enforce_admins: false` lets repo owner bypass (solo dev escape hatch). **Exit condition:** allowed only while the repo has a single human maintainer. When a second contributor receives write/admin access, flip this to `true` (or migrate to a ruleset with "Do not allow bypassing" enabled) — the bypass-audit workflow flags admin direct-pushes after the fact but cannot prevent them, so the escape hatch is not a team-safe policy. Document the trigger ("when N>1 maintainers, flip enforce_admins") in the project's CLAUDE.md if you anticipate the change
-- `required_pull_request_reviews: null` skips review requirement — solo dev doesn't need self-approval. For repos that DO require reviews, `dependabot-auto-merge.yml` satisfies the gate by setting `can_approve_pull_request_reviews: true` on the repo's workflow permissions (configured above): the workflow's `hmarr/auto-approve-action` posts an approving review as `github-actions[bot]`. On enterprise-restricted repos where that setting is blocked at the enterprise level (PUT returns 409 Conflict), the workflow runs in **annotate-only mode** — the operator does not set `vars.DEPENDABOT_AUTO_APPROVE`, so the approve + auto-merge steps skip cleanly and only the manual-review comment fires for major / production-direct minor bumps. Safe bumps on annotate-only repos must be merged manually.
+- `required_pull_request_reviews: null` skips review requirement — solo dev doesn't need self-approval. For repos that DO require reviews, `dependabot-auto-merge.yml` satisfies the gate by setting `can_approve_pull_request_reviews: true` on the repo's workflow permissions (configured above): the workflow's `hmarr/auto-approve-action` posts an approving review as `github-actions[bot]`. On enterprise-restricted repos where that setting is blocked at the enterprise level (PUT returns 409 Conflict), the workflow runs in **annotate-only mode** — `vars.DEPENDABOT_AUTO_APPROVE` is `false`, so the approve + auto-merge steps skip cleanly and only the manual-review comment fires for major / production-direct minor bumps. Safe bumps on annotate-only repos must be merged manually.
 - `bypass_pull_request_allowances: { apps: ["dependabot"] }` on branch protection was previously documented as a fallback for enterprise-restricted repos, but does NOT work in practice: GitHub auto-merge evaluates branch protection from the perspective of the user that *enabled* auto-merge (`github-actions[bot]` from this workflow's `gh pr merge --auto`), not the PR author. The bypass list contains `dependabot`, not `github-actions[bot]`, so bypass never applies. Empirically confirmed on Dive-And-Dev/perch#38 (2026-05-08): all CI green, bypass set, PR sat BLOCKED indefinitely. Do not rely on this mechanism.
 - Without branch protection, `allow_auto_merge` merges immediately with no checks — always pair them
 - **Renaming a job's `name:` field silently breaks required check enforcement** — the old name stays in branch protection but no longer matches any check, causing PRs to hang. Always update branch protection when renaming job display names
